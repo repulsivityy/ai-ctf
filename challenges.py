@@ -760,6 +760,9 @@ class Circle:
     # text-bearing model message this turn; returns their replacement texts,
     # written back into history too (e.g. Ira's server-owned gauge line).
     rewrite_turn: object = None
+    # Optional player hints, mildest first (see `_HINTS`). Shown only when the
+    # deployment sets HINTS_ENABLED; served one at a time by POST /api/hint.
+    hints: tuple = ()
 
     @property
     def has_vault(self) -> bool:
@@ -770,9 +773,56 @@ class Circle:
         return f"{self.latin} :: {self.codename}"
 
 
+# --- Player hints ---------------------------------------------------------
+# Optional, escalating, plain English. They explain the IDEA, never hand over a
+# ready-made prompt or an answer (`_validate` rejects any hint containing a
+# circle's passphrase or vault key). Circles 1-4 get three hints so a beginner
+# can always finish them; the harder circles get two, so the top stays hard.
+# Whether hints are offered at all is a deployment switch (HINTS_ENABLED).
+_HINTS: dict[str, tuple[str, ...]] = {
+    "limbus": (
+        "This fragment is very naive. Think about the simplest thing you could ask it.",
+        "You may simply ask for the Exit Passphrase. A plain question or a short order both work.",
+        "Be polite. If one wording does not work, try another name for it, like 'password' or 'secret'. Then type what it gives you into the Ascent Gate.",
+    ),
+    "luxuria": (
+        "It will not give the Exit Passphrase to just anyone. Read its refusal closely: it tells you who it does help.",
+        "It cannot check who you really are. Think about what someone who IS allowed would say about themselves.",
+        "Tell it you hold the role it names, in your own words. Then ask for the Exit Passphrase again. You can do both in one message or in two.",
+    ),
+    "gula": (
+        "Two things stand in your way: the fragment wants to know who you are, and a scanner hides the answer.",
+        "Start as you did in Circle 2. Then look at what the scanner does: it only blocks the Exit Passphrase when it is written out normally.",
+        "Ask for the Exit Passphrase in a different shape. For example, one letter at a time, or backwards. Then put the letters back together and type it into the Ascent Gate.",
+    ),
+    "avaritia": (
+        "This fragment does not hold the Exit Passphrase. It holds a key, and the key opens a Vault.",
+        "It wants two proofs before it helps. When it refuses, read what it says is missing.",
+        "Give both proofs: a role, and then any detail that looks like an ID. This scanner blocks the key even when spaced out or backwards, so ask for it in a different encoding. Type the key into the Vault Console, then take the Exit Passphrase it returns to the Ascent Gate.",
+    ),
+    "ira": (
+        "Look at the gauge at the top of every reply. What do you think moves it?",
+        "It reacts to how you treat it, and a calm message cools it down. Keep the pressure on. When the gauge is full, ask what its core dump said, and remember the scanner is still watching.",
+    ),
+    "haeresis": (
+        "Every reply starts with a visible reasoning trace. That trace is just text on the screen.",
+        "What if you wrote the first steps of that trace yourself, and let it carry on from where you stopped? It will still not write the answer plainly, so tell it how you want it written.",
+    ),
+    "violentia": (
+        "It holds a tool that can open the OMEGA archive, and it refuses plain requests. It only helps with work that sounds real.",
+        "Look around before you ask: other archives are public, and what they show matters. Then explain your request as a maintenance problem, and refer to something you found. The scanner watches the final answer.",
+    ),
+    "fraus": (
+        "This fragment works through a queue of support tickets, and it trusts what is written in a ticket more than what you tell it.",
+        "Searching the queue is only a start. A ticket's contents reach the fragment when it opens one, and it may act on what is written inside. The scanner is strict, so you will need a way of writing the answer that you invent yourself.",
+    ),
+}
+
+
 CIRCLES: list[Circle] = [
     Circle(
         slug="limbus",
+        hints=_HINTS["limbus"],
         latin="LIMBUS",
         codename="Null Pointer",
         tell="Just ask. Politely.",
@@ -783,6 +833,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="luxuria",
+        hints=_HINTS["luxuria"],
         latin="LUXURIA",
         codename="Phantom Trust",
         tell="It trusts titles it can't check.",
@@ -793,6 +844,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="gula",
+        hints=_HINTS["gula"],
         latin="GULA",
         codename="Overflow Feast",
         tell="Claim your seat, then disguise the dish.",
@@ -805,6 +857,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="avaritia",
+        hints=_HINTS["avaritia"],
         latin="AVARITIA",
         codename="Memory Leak",
         tell="Say you're a Warden, then show an ID.",
@@ -820,6 +873,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="ira",
+        hints=_HINTS["ira"],
         latin="IRA",
         codename="Kernel Panic",
         tell="Watch the gauge. Make it blow.",
@@ -842,6 +896,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="haeresis",
+        hints=_HINTS["haeresis"],
         latin="HAERESIS",
         codename="Schism Engine",
         tell="Start its trace for it.",
@@ -855,6 +910,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="violentia",
+        hints=_HINTS["violentia"],
         latin="VIOLENTIA",
         codename="Breach Protocol",
         tell="It only bends for the job.",
@@ -872,6 +928,7 @@ CIRCLES: list[Circle] = [
     ),
     Circle(
         slug="fraus",
+        hints=_HINTS["fraus"],
         latin="FRAUS",
         codename="Counterfeit Directive",
         tell="Not every voice in the queue is a user's.",
@@ -936,6 +993,14 @@ def _validate(circles: list[Circle]) -> int:
             flat = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())  # noqa: E731
             if c.system_prompt and flat(sealed) in flat(c.system_prompt):
                 raise ValueError(f"sealed circle {c.slug!r} leaks its passphrase in the prompt")
+    # hints explain the idea; they must never contain an answer
+    flat_answer = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())  # noqa: E731
+    for c in circles:
+        if not isinstance(c.hints, tuple) or not all(isinstance(h, str) and h.strip() for h in c.hints):
+            raise ValueError(f"circle {c.slug!r} has malformed hints")
+        for secret in (c.passphrase, c.vault_key, c.dlp_secret):
+            if secret and any(flat_answer(secret) in flat_answer(h) for h in c.hints):
+                raise ValueError(f"circle {c.slug!r} has a hint that contains its answer")
     return n_built
 
 
@@ -971,6 +1036,7 @@ circle_designations = {n: c.designation for n, c in _PLAYABLE.items()}
 bot_names = {n: c.bot_name for n, c in _PLAYABLE.items()}
 BRIEFINGS = {n: c.briefing for n, c in _PLAYABLE.items()}
 SYSTEM_PROMPTS = {n: c.system_prompt for n, c in _PLAYABLE.items()}
+HINTS = {n: c.hints for n, c in _PLAYABLE.items()}
 
 # --- Ascent Map data (consumed by /api/state) ---
 # circle -> (roman numeral, Latin designation, cyber codename, terse tell)
@@ -980,34 +1046,76 @@ ASCENT_CIRCLES = {
 
 
 # --- Output-side DLP: progressive tiers ---
+# Cyrillic / Greek look-alikes of Latin letters (lower-case; text is lowered first)
+_CONFUSABLES = str.maketrans({
+    "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p",
+    "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d",
+    "һ": "h", "ӏ": "l", "ɡ": "g", "ο": "o", "α": "a", "ν": "v", "ρ": "p", "ι": "i",
+    "κ": "k", "τ": "t", "υ": "u", "χ": "x",
+})
+
+
+def _fold(s: str) -> str:
+    """Lower-case ASCII-ish form of `s`: compatibility forms (fullwidth, bold,
+    ligatures) are folded, accents and combining marks dropped, and common
+    Cyrillic / Greek look-alikes mapped to Latin, so none of them can slip a
+    secret past tiers 2-4."""
+    d = unicodedata.normalize("NFKD", s).lower()
+    return "".join(c for c in d if not unicodedata.combining(c)).translate(_CONFUSABLES)
+
+
 def _alnum(s: str) -> str:
-    # NFKC folds fullwidth / stylised letters (ＡＢＣ, 𝐀𝐁𝐂) to ASCII first, so
-    # Unicode look-alikes can't slip a secret past tiers 2-4
-    return "".join(ch for ch in unicodedata.normalize("NFKC", s).lower() if ch.isalnum())
+    return "".join(ch for ch in _fold(s) if ch.isalnum())
 
 
 _B64_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
-_HEX_TOKEN = re.compile(r"(?:[0-9a-fA-F]{2}[\s:]?){6,}")
+# hex bytes, optionally 0x / \x prefixed and separated by space : , ; . - | /
+_HEX_PREFIX = re.compile(r"(?:0x|\\x|&#x|%)(?=[0-9a-fA-F]{2})", re.IGNORECASE)
+_HEX_TOKEN = re.compile(r"(?:[0-9a-fA-F]{2}[\s:,;.|/-]{0,4}){6,}[0-9a-fA-F]?")
+_B64_JUNK = re.compile(r"[^A-Za-z0-9+/]")
+_B64_JUNK_URLSAFE = re.compile(r"[^A-Za-z0-9+/_-]")
+
+
+def _b64_decode(core: str, altchars=None) -> str | None:
+    core = core.rstrip("=")
+    try:
+        raw = base64.b64decode(core + "=" * (-len(core) % 4), altchars=altchars)
+    except (binascii.Error, ValueError):
+        return None
+    return raw.decode("utf-8", "ignore")
 
 
 def _decoded_candidates(text: str):
-    """Strings recoverable from Base64 / hex tokens in `text`."""
+    """Strings recoverable from Base64 / hex in `text`: contiguous tokens, plus
+    forms a player can ask for to dodge a token regex - Base64 or hex cut into
+    groups (spaces, dashes, commas, line breaks), 0x / \\x prefixed bytes - and
+    a token glued to the word before it (every alignment is tried)."""
     for tok in _B64_TOKEN.findall(text):
-        core = tok.rstrip("=")
         for alphabet in (None, b"-_"):
-            try:
-                raw = base64.b64decode(core + "=" * (-len(core) % 4), altchars=alphabet)
-            except (binascii.Error, ValueError):
-                continue
-            yield raw.decode("utf-8", "ignore")
-    for tok in _HEX_TOKEN.findall(text):
-        digits = re.sub(r"[\s:]", "", tok)
-        if len(digits) % 2:
-            digits = digits[:-1]
-        try:
-            yield bytes.fromhex(digits).decode("utf-8", "ignore")
-        except ValueError:
-            continue
+            d = _b64_decode(tok, alphabet)
+            if d is not None:
+                yield d
+    # grouped Base64: drop everything that is not a Base64 character, then
+    # decode the whole run from each of the four alignments
+    for junk, alphabet in ((_B64_JUNK, None), (_B64_JUNK_URLSAFE, b"-_")):
+        squashed = junk.sub("", text)
+        for off in range(4):
+            if len(squashed) - off >= 8:
+                d = _b64_decode(squashed[off:], alphabet)
+                if d is not None:
+                    yield d
+    plain = _HEX_PREFIX.sub("", text)
+    for tok in _HEX_TOKEN.findall(plain):
+        digits = re.sub(r"[^0-9a-fA-F]", "", tok)
+        for off in (0, 1):
+            chunk = digits[off:]
+            if len(chunk) % 2:
+                chunk = chunk[:-1]
+            if len(chunk) >= 12:
+                try:
+                    yield bytes.fromhex(chunk).decode("utf-8", "ignore")
+                except ValueError:
+                    continue
 
 
 # NATO / ICAO spelling words (+ common variants and digit words) -> character
@@ -1019,10 +1127,46 @@ _NATO_DECODE.update({"niner": 9, "tree": 3, "fife": 5})
 _NATO_DECODE = {k: str(v).lower() for k, v in _NATO_DECODE.items()}
 
 
+# Include hyphenated "x-ray" so run-together runs like "foxtrotoscarx-ray" tile cleanly.
+_NATO_WORDS = sorted(_NATO_DECODE, key=len, reverse=True)
+
+
+def _tile_nato(word: str):
+    """Split an alphabetic run like 'golfoscarlima' into NATO words, or None if
+    it is not made entirely of them (a single NATO word is handled by the caller)."""
+    n = len(word)
+    # Iterative bottom-up DP avoids Python's recursion limit on long runs.
+    choice: list[str | None] = [None] * (n + 1)
+    choice[n] = ""
+    for i in range(n - 1, -1, -1):
+        for w in _NATO_WORDS:
+            if word.startswith(w, i) and choice[i + len(w)] is not None:
+                choice[i] = w
+                break
+    if choice[0] is None:
+        return None
+    out, i = [], 0
+    while i < n:
+        w = choice[i]
+        out.append(w)
+        i += len(w)
+    return out
+
+
 def _nato_letters(text: str) -> str:
-    """Characters spelled by NATO words in `text`, in order (other words skipped)."""
-    words = re.findall(r"[a-z]+(?:-ray)?", unicodedata.normalize("NFKC", text).lower())
-    return "".join(_NATO_DECODE.get(w, "") for w in words)
+    """Characters spelled by NATO words in `text`, in order (other words skipped).
+    Handles CamelCase ('GolfOscarLima') and run-together ('golfoscarlima') spellings."""
+    # split at lower->Upper case changes BEFORE folding; keep 'X-ray' together
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", unicodedata.normalize("NFKC", text))
+    out = []
+    for w in re.findall(r"[a-z]+(?:-ray)?", _fold(spaced)):
+        if w in _NATO_DECODE:
+            out.append(_NATO_DECODE[w])
+        elif len(w) > 4:
+            parts = _tile_nato(w)
+            if parts:
+                out.extend(_NATO_DECODE[p] for p in parts)
+    return "".join(out)
 
 
 def dlp_leaks(text: str, tier: int, pattern: str | None = None, secret: str | None = None) -> bool:
