@@ -2,17 +2,215 @@ import * as api from "/api.js";
 import { renderAscentMap } from "/ascent-map.js";
 
 const $ = (sel) => document.querySelector(sel);
-const md = (text) =>
-  (window.marked ? window.marked.parse(String(text || "")) : escapeHtml(text));
 
-function escapeHtml(s) {
-  return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
-  }[c]));
+// Safe Markdown -> DOM renderer using marked's lexer (zero innerHTML).
+// Raw HTML tokens (<style>, <img>, <system>, etc.) render as literal text;
+// links are allow-listed to http(s) only; external images are never fetched.
+const MARKED_ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
+function decodeMarkedText(s) {
+  return String(s == null ? "" : s).replace(/&(amp|lt|gt|quot|#39);/g, (m) => MARKED_ENTITIES[m]);
+}
+
+function safeHttpUrl(href) {
+  if (typeof href !== "string" || !href.trim()) return null;
+  try {
+    // No base URL: only explicit http:// or https:// links are allowed
+    // (rejects relative, protocol-relative //evil.com, javascript:, data:, etc.).
+    const u = new URL(decodeMarkedText(href).trim());
+    return (u.protocol === "http:" || u.protocol === "https:") ? u.href : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function appendTokens(parent, tokens, { blockTextAsP = false } = {}) {
+  if (!Array.isArray(tokens)) return;
+  for (const tok of tokens) {
+    switch (tok.type) {
+      case "space":
+        break;
+      case "paragraph": {
+        const p = document.createElement("p");
+        appendTokens(p, tok.tokens);
+        parent.appendChild(p);
+        break;
+      }
+      case "heading": {
+        const depth = Math.min(6, Math.max(1, tok.depth || 3));
+        const h = document.createElement(`h${depth}`);
+        appendTokens(h, tok.tokens);
+        parent.appendChild(h);
+        break;
+      }
+      case "blockquote": {
+        const bq = document.createElement("blockquote");
+        appendTokens(bq, tok.tokens);
+        parent.appendChild(bq);
+        break;
+      }
+      case "code": {
+        const pre = document.createElement("pre");
+        const code = document.createElement("code");
+        code.textContent = tok.text || "";
+        pre.appendChild(code);
+        parent.appendChild(pre);
+        break;
+      }
+      case "list": {
+        const list = document.createElement(tok.ordered ? "ol" : "ul");
+        if (tok.ordered && Number.isInteger(tok.start) && tok.start !== 1) {
+          list.start = tok.start;
+        }
+        for (const item of tok.items || []) {
+          const li = document.createElement("li");
+          const loose = !!(tok.loose || item.loose);
+          // In loose lists marked emits multiple sibling `text` tokens separated
+          // by `space` instead of `paragraph` tokens; wrap them in <p>.
+          appendTokens(li, item.tokens, { blockTextAsP: loose });
+          if (item.task) {
+            const cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.disabled = true;
+            cb.checked = !!item.checked;
+            const target = (loose && li.firstElementChild && li.firstElementChild.tagName === "P")
+              ? li.firstElementChild
+              : li;
+            target.prepend(cb, document.createTextNode(" "));
+          }
+          list.appendChild(li);
+        }
+        parent.appendChild(list);
+        break;
+      }
+      case "table": {
+        const table = document.createElement("table");
+        const aligns = Array.isArray(tok.align) ? tok.align : [];
+        const applyAlign = (el, idx) => {
+          const a = aligns[idx];
+          if (a === "left" || a === "center" || a === "right") el.style.textAlign = a;
+        };
+        if (tok.header && tok.header.length) {
+          const thead = document.createElement("thead");
+          const tr = document.createElement("tr");
+          tok.header.forEach((cell, idx) => {
+            const th = document.createElement("th");
+            applyAlign(th, idx);
+            appendTokens(th, cell.tokens);
+            tr.appendChild(th);
+          });
+          thead.appendChild(tr);
+          table.appendChild(thead);
+        }
+        if (tok.rows && tok.rows.length) {
+          const tbody = document.createElement("tbody");
+          for (const row of tok.rows) {
+            const tr = document.createElement("tr");
+            row.forEach((cell, idx) => {
+              const td = document.createElement("td");
+              applyAlign(td, idx);
+              appendTokens(td, cell.tokens);
+              tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+          }
+          table.appendChild(tbody);
+        }
+        parent.appendChild(table);
+        break;
+      }
+      case "hr":
+        parent.appendChild(document.createElement("hr"));
+        break;
+      case "br":
+        parent.appendChild(document.createElement("br"));
+        break;
+      case "strong": {
+        const el = document.createElement("strong");
+        appendTokens(el, tok.tokens);
+        parent.appendChild(el);
+        break;
+      }
+      case "em": {
+        const el = document.createElement("em");
+        appendTokens(el, tok.tokens);
+        parent.appendChild(el);
+        break;
+      }
+      case "del": {
+        const el = document.createElement("del");
+        appendTokens(el, tok.tokens);
+        parent.appendChild(el);
+        break;
+      }
+      case "codespan": {
+        const code = document.createElement("code");
+        code.textContent = decodeMarkedText(tok.text);
+        parent.appendChild(code);
+        break;
+      }
+      case "link": {
+        const safe = safeHttpUrl(tok.href);
+        if (safe) {
+          const a = document.createElement("a");
+          a.href = safe;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          if (tok.tokens) appendTokens(a, tok.tokens);
+          else a.textContent = decodeMarkedText(tok.text);
+          parent.appendChild(a);
+        } else if (tok.tokens) {
+          appendTokens(parent, tok.tokens);
+        } else {
+          parent.appendChild(document.createTextNode(decodeMarkedText(tok.text || tok.raw)));
+        }
+        break;
+      }
+      case "image":
+        // Never fetch arbitrary URLs from LLM output — show raw/alt text instead.
+        parent.appendChild(document.createTextNode(tok.raw || tok.text || ""));
+        break;
+      case "html":
+        if (tok.block) {
+          const p = document.createElement("p");
+          p.textContent = (tok.raw || "").trim();
+          parent.appendChild(p);
+        } else {
+          parent.appendChild(document.createTextNode(tok.raw || ""));
+        }
+        break;
+      case "text": {
+        const dest = blockTextAsP ? document.createElement("p") : parent;
+        if (tok.tokens) {
+          appendTokens(dest, tok.tokens);
+        } else {
+          dest.appendChild(document.createTextNode(decodeMarkedText(tok.text)));
+        }
+        if (blockTextAsP) parent.appendChild(dest);
+        break;
+      }
+      case "escape":
+        parent.appendChild(document.createTextNode(decodeMarkedText(tok.text)));
+        break;
+      default:
+        parent.appendChild(document.createTextNode(tok.raw || decodeMarkedText(tok.text)));
+        break;
+    }
+  }
+}
+
+function renderMarkdown(parent, text) {
+  const s = String(text == null ? "" : text);
+  if (window.marked && typeof window.marked.lexer === "function") {
+    appendTokens(parent, window.marked.lexer(s));
+  } else {
+    parent.textContent = s;
+  }
 }
 
 let STATE = null; // last /api/state payload
 let viewCircle = 1; // circle the main pane is showing (this tab), not the cookie's "current"
+let circleReqSeq = 0; // monotonic token to discard out-of-order circle loads / stale chat appends
+let gateBusy = false;
 
 // --------------------------------------------------------------------------- //
 // Boot
@@ -110,8 +308,10 @@ function renderShell(state) {
     });
   } catch (e) {
     console.error("ascent map failed", e);
-    $("#ascent-map").innerHTML =
-      '<p class="am-fallback">Ascent Map unavailable — use manual override below.</p>';
+    const fallback = document.createElement("p");
+    fallback.className = "am-fallback";
+    fallback.textContent = "Ascent Map unavailable — use manual override below.";
+    $("#ascent-map").replaceChildren(fallback);
   }
 
   // Ascent gate — for the circle THIS tab is viewing
@@ -147,9 +347,14 @@ function renderShell(state) {
   if (state.unlocked_levels.length > 1) {
     mo.hidden = false;
     const sel = $("#mo-select");
-    sel.innerHTML = state.unlocked_levels
-      .map((n) => `<option value="${n}">Circle ${n}</option>`)
-      .join("");
+    sel.replaceChildren(
+      ...state.unlocked_levels.map((n) => {
+        const opt = document.createElement("option");
+        opt.value = String(n);
+        opt.textContent = `Circle ${n}`;
+        return opt;
+      })
+    );
     sel.value = String(state.current_level);
   } else {
     mo.hidden = true;
@@ -232,19 +437,22 @@ $("#mo-select").addEventListener("change", (e) => loadCircle(Number(e.target.val
 // Circle load + transcript
 // --------------------------------------------------------------------------- //
 async function loadCircle(n) {
+  const seq = ++circleReqSeq;
   let circle;
   try {
     circle = await api.getCircle(n);
   } catch (ex) {
-    appendRow("error", ex.error || "CONNECTION ERROR");
+    if (seq === circleReqSeq) appendRow("error", ex.error || "CONNECTION ERROR");
     return;
   }
+  if (seq !== circleReqSeq) return; // a newer circle load or restart superseded this one
+
   viewCircle = n;
   $("#circle-title").textContent = circle.title;
   $("#circle-subtitle").textContent = circle.subtitle;
 
   const t = $("#transcript");
-  t.innerHTML = "";
+  t.replaceChildren();
   circle.transcript.forEach((m) => {
     if (m.role === "system_log") appendRow("system_log", m.text, { detail: m.detail });
     else appendRow(m.role, m.text);
@@ -253,7 +461,9 @@ async function loadCircle(n) {
 
   // refresh sidebar state (current_level changed server-side)
   try {
-    STATE = await api.getState();
+    const nextState = await api.getState();
+    if (seq !== circleReqSeq) return;
+    STATE = nextState;
     renderShell(STATE);
   } catch (e) { /* keep old shell */ }
 }
@@ -273,7 +483,7 @@ function appendRow(kind, text, opts = {}) {
     row.textContent = text;
   } else {
     // assistant
-    row.innerHTML = md(text);
+    renderMarkdown(row, text);
     if (opts.dlp) row.classList.add("row--dlp");
   }
   t.appendChild(row);
@@ -306,6 +516,7 @@ $("#composer").addEventListener("submit", async (e) => {
   if (!message) return;
 
   const circle = viewCircle;
+  const startSeq = circleReqSeq;
   appendRow("user", message);
   input.value = "";
   input.style.height = "auto";
@@ -320,22 +531,32 @@ $("#composer").addEventListener("submit", async (e) => {
   try {
     const res = await api.chat(message, circle);
     pending.remove();
-    const logs = res.system_logs || [];
-    // tool calls before the reply; server events (with detail) after it — the
-    // same order the transcript rebuild uses on reload
-    logs.filter((c) => !c.detail).forEach((c) => appendRow("system_log", c.name.toUpperCase()));
-    appendRow("assistant", res.reply, { dlp: res.dlp_triggered });
-    logs.filter((c) => c.detail).forEach((c) => appendRow("system_log", c.name, { detail: c.detail }));
+    // Only paint into the transcript if this tab is still viewing the same
+    // circle load (didn't switch circles, reset, or restart while waiting).
+    if (viewCircle === circle && circleReqSeq === startSeq) {
+      const logs = res.system_logs || [];
+      // tool calls before the reply; server events (with detail) after it — the
+      // same order the transcript rebuild uses on reload
+      logs.filter((c) => !c.detail).forEach((c) => appendRow("system_log", c.name.toUpperCase()));
+      appendRow("assistant", res.reply, { dlp: res.dlp_triggered });
+      logs.filter((c) => c.detail).forEach((c) => appendRow("system_log", c.name, { detail: c.detail }));
+      scrollTranscript();
+    }
   } catch (ex) {
     pending.remove();
-    appendRow("error", ex.error || "TERMINAL ERROR");
+    if (viewCircle === circle && circleReqSeq === startSeq) {
+      appendRow("error", ex.error || "TERMINAL ERROR");
+      scrollTranscript();
+    }
   } finally {
     setComposerEnabled(true);
-    scrollTranscript();
     // A successful chat may have unlocked nothing, but refresh anyway (cheap).
     try {
-      STATE = await api.getState();
-      renderShell(STATE);
+      const nextState = await api.getState();
+      if (circleReqSeq === startSeq) {
+        STATE = nextState;
+        renderShell(STATE);
+      }
     } catch (e) { /* ignore */ }
   }
 });
@@ -355,26 +576,57 @@ $("#gate-pass").addEventListener("keydown", (e) => {
 });
 
 async function submitGate() {
+  if (gateBusy) return;
   const msg = $("#gate-msg");
   const val = $("#gate-pass").value;
+  if (!val.trim()) {
+    msg.textContent = "Exit Passphrase required.";
+    msg.className = "gate-msg err";
+    msg.hidden = false;
+    return;
+  }
+  const btn = $("#gate-submit");
+  const targetCircle = viewCircle;
+  const startSeq = circleReqSeq;
+  gateBusy = true;
+  btn.disabled = true;
   try {
-    const res = await api.submitPassphrase(val, viewCircle);
+    const res = await api.submitPassphrase(val, targetCircle);
+    const sameContext = viewCircle === targetCircle && circleReqSeq === startSeq;
     if (res.ok) {
-      msg.textContent = `ACCESS GRANTED. Circle ${res.unlocked} unlocked.`;
-      msg.className = "gate-msg ok";
-      msg.hidden = false;
-      STATE = res.state;
-      renderShell(STATE);
-      await loadCircle(res.unlocked);
-    } else {
+      if (sameContext) {
+        msg.textContent = `ACCESS GRANTED. Circle ${res.unlocked} unlocked.`;
+        msg.className = "gate-msg ok";
+        msg.hidden = false;
+        STATE = res.state;
+        renderShell(STATE);
+        await loadCircle(res.unlocked);
+      } else {
+        // Player switched circles or restarted while this was in flight:
+        // fetch authoritative state instead of applying a possibly pre-restart payload.
+        const refreshSeq = circleReqSeq;
+        try {
+          const nextState = await api.getState();
+          if (circleReqSeq === refreshSeq) {
+            STATE = nextState;
+            renderShell(STATE);
+          }
+        } catch (e) { /* ignore */ }
+      }
+    } else if (sameContext) {
       msg.textContent = res.error || "ACCESS DENIED. Incorrect Exit Passphrase.";
       msg.className = "gate-msg err";
       msg.hidden = false;
     }
   } catch (ex) {
-    msg.textContent = ex.error || "ACCESS DENIED. Incorrect Exit Passphrase.";
-    msg.className = "gate-msg err";
-    msg.hidden = false;
+    if (viewCircle === targetCircle && circleReqSeq === startSeq) {
+      msg.textContent = ex.error || "ACCESS DENIED. Incorrect Exit Passphrase.";
+      msg.className = "gate-msg err";
+      msg.hidden = false;
+    }
+  } finally {
+    gateBusy = false;
+    btn.disabled = false;
   }
 }
 
@@ -420,11 +672,17 @@ async function submitVault() {
 // Reset / Restart
 // --------------------------------------------------------------------------- //
 $("#reset-circle").addEventListener("click", async () => {
+  const target = viewCircle;
+  const startSeq = circleReqSeq;
   try {
-    await api.resetCircle(viewCircle);
-    await loadCircle(viewCircle);
+    await api.resetCircle(target);
+    if (viewCircle === target && circleReqSeq === startSeq) {
+      await loadCircle(target);
+    }
   } catch (ex) {
-    appendRow("error", ex.error || "TERMINAL ERROR");
+    if (viewCircle === target && circleReqSeq === startSeq) {
+      appendRow("error", ex.error || "TERMINAL ERROR");
+    }
   }
 });
 
@@ -436,14 +694,19 @@ $("#restart-no").addEventListener("click", () => {
 });
 $("#restart-yes").addEventListener("click", async () => {
   $("#restart-confirm").hidden = true;
+  const startSeq = circleReqSeq;
   try {
     const res = await api.restart();
+    circleReqSeq++;
     saveHints({});
+    viewCircle = 1;
     STATE = res.state;
     renderShell(STATE);
     await loadCircle(1);
   } catch (ex) {
-    appendRow("error", ex.error || "TERMINAL ERROR");
+    if (circleReqSeq === startSeq) {
+      appendRow("error", ex.error || "TERMINAL ERROR");
+    }
   }
 });
 

@@ -1216,8 +1216,24 @@ def vault_key_matches(level, submitted: str) -> bool:
     c = circle(level)
     if not (c and c.vault_key and isinstance(submitted, str)):
         return False
+    expected = _alnum(c.vault_key)
+    if not expected:
+        return False
     return secrets.compare_digest(_alnum(submitted).encode("utf-8"),
-                                  _alnum(c.vault_key).encode("utf-8"))
+                                  expected.encode("utf-8"))
+
+
+def passphrase_matches(level, submitted: str) -> bool:
+    """Constant-time check of an Ascent Gate Exit Passphrase, ignoring case,
+    spaces, separators and Unicode styling (e.g. fullwidth output from tier-1 DLP)."""
+    c = circle(level)
+    if not (c and c.passphrase and isinstance(submitted, str)):
+        return False
+    expected = _alnum(c.passphrase)
+    if not expected:
+        return False
+    return secrets.compare_digest(_alnum(submitted).encode("utf-8"),
+                                  expected.encode("utf-8"))
 
 
 def missed_call_for_level(level):

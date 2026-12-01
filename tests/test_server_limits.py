@@ -224,6 +224,29 @@ def test_gate_rejects_oversized_input():
                      {"circle": 1, "passphrase": "x" * (server.MAX_PASSPHRASE_CHARS + 1)}) == 413
 
 
+def test_gate_empty_unicode_and_logging():
+    fresh()
+    s = session(sid="sid-gate")
+    # empty / whitespace input is 400 and costs no rate-limit strike
+    assert status_of(server.api_passphrase, req(s), {"circle": 1, "passphrase": "   "}) == 400
+    assert status_of(server.api_passphrase, req(s), {"circle": 1, "passphrase": None}) == 400
+    assert "sid-gate" not in server._gate_fail_min._hits
+    # fullwidth Unicode-styled paste (e.g. from Circle 3 tier-1 DLP) unlocks the gate
+    right = ch.PASSPHRASES[1]
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) for c in right)
+    resp = run(server.api_passphrase(req(s), {"circle": 1, "passphrase": fullwidth}))
+    assert body(resp)["ok"] and cookie_session(resp)["unlocked"] == [1, 2]
+    # gate solve is logged without echoing the raw passphrase
+    # read the handler's active file (under pytest an earlier module may have imported server first)
+    log_path = server._prompt_logger.handlers[0].baseFilename
+    with open(log_path, encoding="utf-8") as fh:
+        log_text = fh.read()
+    entries = [json.loads(ln) for ln in log_text.splitlines() if ln.strip()]
+    gate_entries = [e for e in entries if e.get("session_id") == "sid-gate" and e.get("role") == "gate"]
+    assert gate_entries and gate_entries[-1]["gate_ok"] is True and gate_entries[-1]["unlocked"] == 2
+    assert right not in json.dumps(gate_entries[-1])
+
+
 # --------------------------------------------------------------------------- #
 # vault cap survives a restart
 # --------------------------------------------------------------------------- #

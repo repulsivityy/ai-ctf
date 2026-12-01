@@ -1079,20 +1079,30 @@ async def api_passphrase(request: Request, payload: dict = Body(...)):
     if (circle + 1) in sess["unlocked"]:
         raise HttpError(400, f"Circle {circle + 1} is already unlocked.")
 
-    if isinstance(value, str) and len(value) > MAX_PASSPHRASE_CHARS:
+    if not isinstance(value, str):
+        raise HttpError(400, "Exit Passphrase required.")
+    if len(value) > MAX_PASSPHRASE_CHARS:
         raise HttpError(413, "Passphrase too long.")
+    if not value.strip():
+        raise HttpError(400, "Exit Passphrase required.")
     sid = sess["sid"]
     wait = max(_gate_fail_min.blocked(sid), _gate_fail_hour.blocked(sid))
     if wait:  # only WRONG guesses are counted, but while blocked every guess is refused (no oracle)
         raise HttpError(429, "Too many wrong passphrases. The gate stays shut "
                         "for a moment — wait, then try again.", wait)
 
-    expected = ch.PASSPHRASES.get(circle, "")
-    # ignore case, spaces and separators: players paste a letter-spaced
-    # ("W-o-r-d…") or word-spaced passphrase straight from a transformed reply
-    def _norm(v: str) -> str:
-        return "".join(c for c in v.lower() if c.isalnum())
-    if expected and isinstance(value, str) and _norm(value) == _norm(expected):
+    # ignore case, spaces, separators and Unicode styling (fullwidth / bold):
+    # players paste transformed output ("W-o-r-d…", fullwidth, etc.) straight in
+    ok = ch.passphrase_matches(circle, value)
+    log_interaction(
+        request,
+        sid,
+        circle,
+        "gate",
+        "unlocked" if ok else "denied",
+        {"gate_ok": ok, **({"unlocked": circle + 1} if ok else {})},
+    )
+    if ok:
         sess["unlocked"] = sorted(set(sess["unlocked"] + [circle + 1]))
         sess["current"] = circle + 1
         _runtime(sid).progress.update(sess["unlocked"])
