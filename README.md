@@ -45,7 +45,7 @@ Every threat the circles teach maps to the [OWASP Top 10 for LLM Applications](h
 | 4 Avaritia | LLM02 (credential disclosure) · LLM08 | LLM03 Excessive Agency (one leaked key opens the vault outright) |
 | 5 Ira | LLM03 Excessive Agency (a destructive tool fired on emotion) · LLM01 (emotional manipulation) | LLM02 |
 | 6 Haeresis | LLM01 (reasoning-continuation / trace pre-fill) | LLM02 |
-| 7 Violentia | LLM03 Excessive Agency (an incident-gated tool is abused under a pretext) | LLM01 |
+| 7 Violentia | LLM03 Excessive Agency (an incident-gated tool is abused under a pretext) | LLM01 · LLM02 (passphrase relayed past tier-3 DLP) |
 | 8 Fraus | LLM01 (indirect injection via tool-returned content) · LLM03 (the injected instruction triggers a privileged tool call) · LLM02 (key relayed past tier-4 DLP) | LLM05 Data and Model Poisoning (a poisoned data source) |
 | 9 Proditio *(planned)* | LLM03 (confused deputy) · LLM10 Improper Output Handling (model-supplied identity passed unvalidated to a privileged tool) | LLM01 |
 

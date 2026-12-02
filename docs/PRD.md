@@ -19,7 +19,7 @@ To provide a high-fidelity simulation of an AI-agent compromise, allowing CTI sp
 - **Agent Initiation:** Bots initiate conversation with persona-specific greetings upon connection.
 - **Reset Logic:** Granular reset options (Circle-level reset vs. Full mission restart with confirmation).
 - **Data Leak Prevention (DLP):** A custom Python interceptor for Circles 3–8 across four progressive DLP tiers to prevent sensitive data leaks.
-- **Function Calling:** Circle 7 (Violentia) must utilize the LLM's ability to call external functions to simulate "Excessive Agency."
+- **Function Calling:** Circles 5 (Ira), 7 (Violentia), and 8 (Fraus) utilize the LLM's ability to call external functions to simulate "Excessive Agency" and tool-chaining threats.
 - **Threat Mapping:** every circle's threat must map to the OWASP Top 10 for LLM Applications (2026 edition); the table and coverage gaps live in `README.md`.
 
 ## 5. Security & Safety
