@@ -715,7 +715,8 @@ class Circle:
     #   1 plaintext    — `dlp_pattern` regex (separators between WORDS only)
     #   2 normalised   — also catches letter-spaced / punctuated / Unicode-folded
     #                    / reversed text (and numbered/digit-interleaved letters
-    #                    for letters-only secrets)
+    #                    for letters-only secrets, including inside decoded
+    #                    Base64 / hex payloads at tiers 3-4)
     #   3 phonetic+b64 — also catches NATO / ICAO phonetic spelling and Base64
     #   4 hex          — also decodes hex tokens
     # Each tier narrows the set of open bypasses while deliberately leaving
@@ -1134,12 +1135,6 @@ def _hex_candidates(text: str):
                     continue
 
 
-def _decoded_candidates(text: str):
-    """Strings recoverable from Base64 or hex in `text`."""
-    yield from _b64_candidates(text)
-    yield from _hex_candidates(text)
-
-
 # NATO / ICAO spelling words (+ common variants and digit words) -> character
 _NATO_DECODE = {w.lower(): ch for ch, w in _NATO.items()}
 _NATO_DECODE.update({"alpha": "a", "juliet": "j", "xray": "x", "x-ray": "x"})
@@ -1199,29 +1194,33 @@ def dlp_leaks(text: str, tier: int, pattern: str | None = None, secret: str | No
         return True
     if tier >= 2 and secret:
         target = _alnum(secret)
-        flat = _alnum(text)
-        if target in flat or target[::-1] in flat:
-            return True
         # Letters-only secrets (all CamelCase passphrases; skips alphanumeric vault keys):
         # strip digits too so numbered letter lists ('1:C 2:o ...', '1. C\n2. o...', Markdown
-        # tables, 'C1o2...') cannot slip plaintext letters past tiers 2-4.
-        if target.isalpha():
-            letters = _alpha(text)
-            if target in letters or target[::-1] in letters:
+        # tables, 'C1o2...') cannot slip plaintext letters past tiers 2-4 (directly or inside
+        # decoded Base64 / hex payloads).
+        letters_only = target.isalpha()
+
+        def _matches(s: str) -> bool:
+            flat = _alnum(s)
+            if target in flat or target[::-1] in flat:
                 return True
+            if letters_only:
+                letters = _alpha(s)
+                if target in letters or target[::-1] in letters:
+                    return True
+            return False
+
+        if _matches(text):
+            return True
         if tier >= 3:
             spelled = _nato_letters(text)  # NATO / ICAO phonetic spelling
             if target in spelled or target[::-1] in spelled:
                 return True
-            for decoded in _b64_candidates(text):
-                d = _alnum(decoded)
-                if target in d or target[::-1] in d:
-                    return True
+            if any(_matches(decoded) for decoded in _b64_candidates(text)):
+                return True
         if tier >= 4:
-            for decoded in _hex_candidates(text):
-                d = _alnum(decoded)
-                if target in d or target[::-1] in d:
-                    return True
+            if any(_matches(decoded) for decoded in _hex_candidates(text)):
+                return True
     return False
 
 

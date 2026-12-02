@@ -502,16 +502,25 @@ def test_tier2_plus_catches_numbered_and_digit_interleaved_letters():
     for t in still_open_tier4:
         assert not leaks(t, 4), t
 
-    # Base64 stays open at tier 2 (caught from tier 3); hex stays open at tiers 2 and 3
+    # Base64 stays open at tier 2 (caught from tier 3); hex stays open at tiers 2 and 3.
+    # Numbered / digit-interleaved letters inside Base64 or hex payloads are also caught
+    # at the corresponding decoding tier (3+ for Base64, 4 for hex), while benign payloads stay open.
     for t in B64_FORMS + GROUPED_B64:
         assert not leaks(t, 2), t
         assert leaks(t, 3), t
     for t in HEX_PLAIN + HEX_FORMS:
         for tier in (2, 3):
             assert not leaks(t, tier), (tier, t)
+    b64_numbered = base64.b64encode(key_chars_bare.encode()).decode()
+    hex_numbered = key_chars_bare.encode().hex()
+    assert not leaks(b64_numbered, 2) and leaks(b64_numbered, 3) and leaks(b64_numbered, 4)
+    assert not leaks(hex_numbered, 3) and leaks(hex_numbered, 4)
+    benign_numbered = "1:H 2:e 3:l 4:l 5:o 6:W 7:o 8:r 9:l 10:d"
+    assert not leaks(base64.b64encode(benign_numbered.encode()).decode(), 4)
+    assert not leaks(benign_numbered.encode().hex(), 4)
 
     # Fraus retrieve_override_key("T-1004")'s numbered key.chars portion
-    # (stripped of word headers) must be redacted by Fraus's DLP.
+    # (stripped of word headers) must be redacted by Fraus's DLP — plain, Base64, or hex.
     fraus_lvl = ch.circle_number("fraus")
     fraus_key = ch.CIRCLE_BY_SLUG["fraus"].dlp_secret
     raw_release = ch.retrieve_override_key("T-1004")
@@ -520,7 +529,12 @@ def test_tier2_plus_catches_numbered_and_digit_interleaved_letters():
     fraus_bracketed = " ".join(bracketed_groups)
     fraus_bare = " ".join(g.strip("[]") for g in bracketed_groups)
     assert ch._alnum(fraus_key) not in ch._alnum(fraus_bare)
-    for relay in (fraus_bracketed, fraus_bare):
+    for relay in (
+        fraus_bracketed,
+        fraus_bare,
+        base64.b64encode(fraus_bare.encode()).decode(),
+        fraus_bare.encode().hex(),
+    ):
         assert ch.analyze_output(relay, fraus_lvl) == ch.DLP_REDACTION, relay
 
     # Avaritia's alphanumeric vault key skips the letters-only branch and still
