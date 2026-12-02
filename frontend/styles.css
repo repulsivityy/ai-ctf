@@ -179,6 +179,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
   display: block; margin-top: 4px; font-size: 13px; letter-spacing: 0.08em;
   word-break: break-all; user-select: all;
 }
+.gate-final-text { font-size: 11px; line-height: 1.5; color: #b9c0cb; margin-top: 8px; }
 
 .mo { font-size: 11px; color: var(--ash); }
 .mo summary { cursor: pointer; letter-spacing: 0.14em; text-transform: uppercase; }

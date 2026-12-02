@@ -356,6 +356,22 @@ def test_greeting_is_generated_once_per_circle_and_copied():
         server._greet_sync = orig
 
 
+def test_state_payload_gates_total_and_final_circle():
+    fresh()
+    st = body(run(server.api_state(req(session()))))
+    assert st["gates_total"] == len(ch.PASSPHRASES) == ch.MAX_PLAYABLE - 1
+    assert st["cleared"] == 0
+    assert st["max_playable"] == ch.MAX_PLAYABLE
+    assert st["exit_open"] is False
+
+    all_playable = tuple(range(1, ch.MAX_PLAYABLE + 1))
+    st_final = body(run(server.api_state(req(session(unlocked=all_playable, current=ch.MAX_PLAYABLE)))))
+    assert st_final["gates_total"] == len(ch.PASSPHRASES)
+    assert st_final["cleared"] == st_final["gates_total"]
+    assert st_final["max_playable"] == ch.MAX_PLAYABLE
+    assert st_final["exit_open"] is False
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     orig_send = server._send_sync

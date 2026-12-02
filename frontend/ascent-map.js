@@ -48,18 +48,26 @@ export function renderAscentMap(root, {
   cleared = 0,
   // playable circles; defaults to the built (non-void) strata
   total = strata.filter((s) => s.status !== "void").length,
+  // verifiable Ascent Gates; defaults to total for backwards compatibility
+  gatesTotal = total,
   exitOpen = false,
   onSelect,
 } = {}) {
   let seg = "";
-  for (let i = 0; i < total; i++) seg += `<i class="${i < cleared ? "on" : ""}"></i>`;
+  for (let i = 0; i < gatesTotal; i++) seg += `<i class="${i < cleared ? "on" : ""}"></i>`;
+
+  const progLabel = exitOpen
+    ? `<b>${cleared}</b> / ${gatesTotal} fractured`
+    : cleared >= gatesTotal
+      ? `<b>${cleared}</b> / ${gatesTotal} gates · final circle`
+      : `<b>${cleared}</b> / ${gatesTotal} gates`;
 
   root.innerHTML =
     '<div class="head">' +
     '<div class="title">Ascent Map</div>' +
     '<div class="sub">Containment lattice</div>' +
     `<div class="prog"><span class="seg">${seg}</span>` +
-    `<span class="lbl"><b>${cleared}</b> / ${total} fractured</span></div>` +
+    `<span class="lbl">${progLabel}</span></div>` +
     "</div>" +
     '<div class="shaft">' +
     '<div class="rail"><div class="charge"></div><div class="ping"></div></div>' +

@@ -800,12 +800,16 @@ def state_payload(sess: dict) -> dict:
         # (i.e. the next circle is unlocked). Independent of which circle is in
         # view, so the Ascent Map progress count stays stable.
         "cleared": len(breached),
+        # The final playable circle has no gate until the next circle is built,
+        # so gates_total is the number of verifiable Ascent Gates (auto-updates
+        # when Circle 9 is built and Fraus gains a passphrase).
+        "gates_total": len(ch.PASSPHRASES),
         # The final playable circle has no gate after it, so it is never
         # "breached" and the exit never actually opens — on-narrative (the way
         # out isn't built yet).
         "exit_open": len(breached) == ch.MAX_PLAYABLE,
-        # number of playable circles — the frontend sizes the progress bar and
-        # hides the gate on the last circle from this, not a hard-coded count
+        # number of playable circles — the frontend hides the gate on the last
+        # circle from this, not a hard-coded count
         "max_playable": ch.MAX_PLAYABLE,
         "hints_enabled": HINTS_ENABLED,
         "circles": circles,

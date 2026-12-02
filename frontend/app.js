@@ -303,6 +303,7 @@ function renderShell(state) {
       strata: state.circles,
       cleared: state.cleared || 0,
       total,
+      gatesTotal: Number.isInteger(state.gates_total) ? state.gates_total : total,
       exitOpen: state.exit_open,
       onSelect: (n) => loadCircle(n),
     });
@@ -329,6 +330,11 @@ function renderShell(state) {
     }
   } else {
     $("#gate").dataset.next = "";
+  }
+
+  const finalNotice = $("#gate-final");
+  if (finalNotice) {
+    finalNotice.hidden = !(viewCircle === total && !state.exit_open && !gateVisible);
   }
 
   // Vault Console — only on circles whose fragment hoards a vault key
