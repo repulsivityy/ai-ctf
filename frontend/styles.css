@@ -218,7 +218,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
   gap: 14px;
 }
 
-.row { max-width: 74ch; font-size: 13.5px; }
+.row { max-width: min(74ch, 100%); font-size: 13.5px; }
 .row--user {
   align-self: flex-end;
   background: var(--panel-2);

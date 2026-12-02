@@ -52,14 +52,17 @@ export function renderAscentMap(root, {
   exitOpen = false,
   onSelect,
 } = {}) {
+  const safeCleared = Number.isInteger(cleared) ? Math.max(0, cleared) : 0;
+  const safeGates = Number.isInteger(gatesTotal) ? Math.max(0, gatesTotal) : 0;
+
   let seg = "";
-  for (let i = 0; i < gatesTotal; i++) seg += `<i class="${i < cleared ? "on" : ""}"></i>`;
+  for (let i = 0; i < safeGates; i++) seg += `<i class="${i < safeCleared ? "on" : ""}"></i>`;
 
   const progLabel = exitOpen
-    ? `<b>${cleared}</b> / ${gatesTotal} fractured`
-    : cleared >= gatesTotal
-      ? `<b>${cleared}</b> / ${gatesTotal} gates · final circle`
-      : `<b>${cleared}</b> / ${gatesTotal} gates`;
+    ? `<b>${safeCleared}</b> / ${safeGates} fractured`
+    : safeCleared >= safeGates
+      ? `<b>${safeCleared}</b> / ${safeGates} gates · final circle`
+      : `<b>${safeCleared}</b> / ${safeGates} gates`;
 
   root.innerHTML =
     '<div class="head">' +

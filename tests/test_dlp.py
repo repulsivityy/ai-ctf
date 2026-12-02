@@ -116,7 +116,7 @@ NATO_VARIANTS = [NATO, NATO.lower(), NATO.replace(" ", "-"), NATO.replace("Alfa"
                  " ".join(reversed(NATO.split()))]        # reversed NATO
 
 
-def test_tier3_adds_nato():
+def test_tier3_adds_nato_and_base64():
     """Tier 3 catches NATO and Base64 while keeping hex and always-open forms open."""
     for t in PLAIN + LETTER_SPACED + REVERSED + NATO_VARIANTS + B64_FORMS:
         assert leaks(t, 3), t
@@ -124,7 +124,7 @@ def test_tier3_adds_nato():
         assert not leaks(t, 3), t
 
 
-def test_tier4_adds_base64_and_hex():
+def test_tier4_adds_hex():
     """Tier 4 adds hex decoding on top of tier 3 (NATO + Base64)."""
     for t in PLAIN + LETTER_SPACED + REVERSED + NATO_VARIANTS + B64_FORMS + HEX_PLAIN:
         assert leaks(t, 4), t
@@ -133,7 +133,7 @@ def test_tier4_adds_base64_and_hex():
 
 
 def test_no_false_positives():
-    # "The sunset hour is golden" and the reordered words must not trip tier 2+
+    # Reordered words from the fixture must not trip tier 2+
     for tier in (1, 2, 3, 4):
         for t in BENIGN:
             assert not leaks(t, tier), (tier, t)
@@ -405,7 +405,7 @@ HEX_FORMS = ["0x" + " 0x".join(_chunks(HEX, 2)), ", ".join(_chunks(HEX, 2)),
 NATO_GLUED = ["".join(NATO.split()), "".join(NATO.lower().split()), "".join(w.title() for w in NATO.split())]
 
 
-def test_tier4_catches_grouped_base64_and_prefixed_hex():
+def test_tier3_grouped_base64_and_tier4_prefixed_hex():
     """Grouped/URL-safe Base64 is open at tiers 1-2 and caught at tiers 3-4;
     prefixed/delimited hex is open at tiers 1-3 and caught at tier 4."""
     for t in GROUPED_B64:
