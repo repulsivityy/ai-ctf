@@ -509,6 +509,12 @@ MAX_TOOL_ROUNDS = 3  # manual tool loop: model<->tool round-trips per user turn
 # never counted as a player message, never seen by tool guards as player text.
 MISSED_CALL_NUDGE = "[system: the breaker has tripped — make the tool call now.]"
 
+# Shown when the model ends a turn without writing anything (seen after a tool
+# call on the guarded circles): a blank row looks like a hang. It is written
+# into history too, so a reload shows the same row and the next request carries
+# a well-formed model turn. Tool results from the turn are kept.
+EMPTY_REPLY_NOTICE = "[The fragment gave no reply. Send your message again.]"
+
 
 def _is_hidden_user_text(t: str) -> bool:
     return t in (GREETING_SEED, MISSED_CALL_NUDGE)
@@ -692,7 +698,20 @@ def _send_sync(level: int, history: list, message: str, state: dict | None = Non
 
     # DLP later runs over the joined text, so pre-tool text is filtered too
     raw = "\n\n".join(pre_tool_text + ([raw] if raw.strip() else []))
+    if not raw.strip():
+        log.warning("empty reply on circle %s (tools this turn: %s)", level, [c["name"] for c in calls])
+        raw = EMPTY_REPLY_NOTICE
+        last = new_msgs[-1] if new_msgs else None
+        if last is not None and last.role == "model" and not any(_part_is_call(p) for p in last.parts):
+            last.parts.append(genai.protos.Part(text=EMPTY_REPLY_NOTICE))
     return raw, calls, _trim_history(chat.history), [dict(lg) for lg in logs]
+
+
+def _part_is_call(part) -> bool:
+    try:
+        return bool(part.function_call and part.function_call.name)
+    except ValueError:
+        return False
 
 
 def _is_player_turn(msg) -> bool:

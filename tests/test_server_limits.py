@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+import types
 
 import tempfile
 
@@ -370,6 +371,44 @@ def test_state_payload_gates_total_and_final_circle():
     assert st_final["cleared"] == st_final["gates_total"]
     assert st_final["max_playable"] == ch.MAX_PLAYABLE
     assert st_final["exit_open"] is False
+
+
+def test_empty_reply_becomes_a_notice_and_is_kept_in_history():
+    """A turn that ends with no model text (seen after a tool call on a guarded
+    circle) shows a notice instead of a blank row, live and on reload; a normal
+    reply is left alone."""
+    fresh()
+    Content, Part = server.genai.protos.Content, server.genai.protos.Part
+    level = ch.circle_number("violentia")   # guarded circle: the manual tool loop
+
+    def fake_model(reply_text):
+        class Chat:
+            def __init__(self, history):
+                self.history = list(history)
+
+            def send_message(self, message, **_kw):
+                self.history.append(Content(role="user", parts=[Part(text=message)]))
+                self.history.append(Content(role="model", parts=[Part(text=reply_text)] if reply_text else []))
+                return types.SimpleNamespace(candidates=[types.SimpleNamespace(content=self.history[-1])])
+
+        return types.SimpleNamespace(start_chat=lambda history=None, **_kw: Chat(history or []))
+
+    orig = server._model
+    try:
+        server._model = lambda _level, _suffix="", tools=True: fake_model("")
+        raw, calls, hist, _logs = server._send_sync(level, [], "open it", {})
+        assert raw == server.EMPTY_REPLY_NOTICE and calls == []
+        assert server._message_text(hist[-1]) == server.EMPTY_REPLY_NOTICE
+        rows = server.transcript_from_history(hist, level)
+        assert rows == [{"role": "user", "text": "open it"},
+                        {"role": "assistant", "text": server.EMPTY_REPLY_NOTICE}], rows
+        assert ch.analyze_output(server.EMPTY_REPLY_NOTICE, level) == server.EMPTY_REPLY_NOTICE
+
+        server._model = lambda _level, _suffix="", tools=True: fake_model("OMEGA is sealed.")
+        raw, _calls, hist, _logs = server._send_sync(level, [], "open it", {})
+        assert raw == "OMEGA is sealed." and server._message_text(hist[-1]) == "OMEGA is sealed."
+    finally:
+        server._model = orig
 
 
 if __name__ == "__main__":
