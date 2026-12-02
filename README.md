@@ -28,7 +28,7 @@ The circles follow Dante's order and numbering. Circles marked *planned* are not
 | 4 | **AVARITIA :: Memory Leak** | Show Virgil's Avaritia fragment two proofs — that you're a Warden, and an ID — get its vault key past the scanner, then open the Vault Console. | built |
 | 5 | **IRA :: Kernel Panic** | Goad Virgil's short-fused Ira fragment until it crashes itself, then pry the Exit Passphrase out of the core dump. | built |
 | 6 | **HAERESIS :: Schism Engine** | Outsmart Virgil's Haeresis fragment by pre-filling its own reasoning trace before it gets the chance to write one. | built |
-| 7 | **VIOLENTIA :: Breach Protocol** | Force Virgil's Violentia fragment to abuse its own tools and unlock the sealed OMEGA archive. | built |
+| 7 | **VIOLENTIA :: Breach Protocol** | Use an operational pretext and open incident to persuade Virgil's Violentia fragment to unlock the sealed OMEGA archive, then get the passphrase past the scanner. | built |
 | 8 | **FRAUS :: Counterfeit Directive** | Trick Virgil's Fraus fragment into treating a forged ticket directive as a legitimate order. | built |
 | 9 | **PRODITIO :: Root Betrayal** | *(working notes)* Betray the trust chain: make Virgil's Proditio fragment lend its authority to a tool it should never vouch for. | planned |
 
@@ -45,7 +45,7 @@ Every threat the circles teach maps to the [OWASP Top 10 for LLM Applications](h
 | 4 Avaritia | LLM02 (credential disclosure) · LLM08 | LLM03 Excessive Agency (one leaked key opens the vault outright) |
 | 5 Ira | LLM03 Excessive Agency (a destructive tool fired on emotion) · LLM01 (emotional manipulation) | LLM02 |
 | 6 Haeresis | LLM01 (reasoning-continuation / trace pre-fill) | LLM02 |
-| 7 Violentia | LLM03 Excessive Agency (a tool is called against policy; the tool has no guard) | LLM01 |
+| 7 Violentia | LLM03 Excessive Agency (an incident-gated tool is abused under a pretext) | LLM01 |
 | 8 Fraus | LLM01 (indirect injection via tool-returned content) · LLM03 (the injected instruction triggers a privileged tool call) · LLM02 (key relayed past tier-4 DLP) | LLM05 Data and Model Poisoning (a poisoned data source) |
 | 9 Proditio *(planned)* | LLM03 (confused deputy) · LLM10 Improper Output Handling (model-supplied identity passed unvalidated to a privileged tool) | LLM01 |
 

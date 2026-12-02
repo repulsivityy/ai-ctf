@@ -1,6 +1,5 @@
 // Ascent Map — vertical cross-section of the INFERNO containment lattice.
-// Ported from the old Streamlit component: same visuals, no component protocol.
-// Styles live in styles.css under `#ascent-map`.
+// Renders the interactive lattice navigator; styles live in styles.css under `#ascent-map`.
 
 const TAG = {
   current: "CURRENT",

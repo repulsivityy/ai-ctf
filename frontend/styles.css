@@ -303,7 +303,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 #composer-send { white-space: nowrap; }
 
 /* ===================================================================== *
- * ASCENT MAP  (ported verbatim from the old component, namespaced)
+ * ASCENT MAP  (namespaced under #ascent-map)
  * ===================================================================== */
 #ascent-map { position: relative; }
 

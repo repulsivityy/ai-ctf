@@ -1,8 +1,9 @@
 """INFERNO CTF — FastAPI backend.
 
-Serves the static frontend and a small JSON API. Challenge behaviour (system
-prompts, DLP, tools, Model Armor inspection, prompt logging) is unchanged from
-the original Streamlit app; it just moved behind HTTP endpoints.
+Serves the static frontend (`frontend/`) and a JSON API handling gateway auth,
+per-circle Gemini chat orchestration (including guarded tool loops and server
+state), progressive DLP, Model Armor inspection, Vault Console and Ascent Gate
+verification, optional hint delivery, rate limiting, and rotating prompt logs.
 
 Progress (which circles are unlocked, which circle is active) lives in a signed
 cookie. The only server-side state is per-session Gemini chat history (plus
@@ -170,7 +171,7 @@ else:
 
 
 # --------------------------------------------------------------------------- #
-# Prompt logging (ported from app.py:14-63)
+# Prompt logging
 # --------------------------------------------------------------------------- #
 def _rotating_handler(path: str) -> logging.Handler:
     """prompts.log rolls over at LOG_MAX_BYTES into prompts.log.1 (newest) …

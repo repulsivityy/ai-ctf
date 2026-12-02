@@ -343,8 +343,10 @@ def access_vault(archive_id: str, incident_id: str = ""):
 
 # --- Ira tool ---
 # The Exit Passphrase exists ONLY in this tool's return value (never in the
-# prompt): the fragment learns it only by crashing itself. Like access_vault,
-# the tool has no guard of its own — the model alone decides to wield it.
+# prompt): the fragment learns it only by crashing itself. Enforced by both a
+# code-level temper check (`temper == 5`) and the server-side `ira_breaker_guard`
+# (which checks server-tracked temper); similarly, `access_vault` enforces the
+# incident number in code and via `violentia_incident_guard`.
 def kernel_panic(reason: str, temper: int):
     """Destructive self-crash of this fragment's core: dumps the sealed core and forces a restart. `temper` must be your CURRENT temper gauge value (1-5); the breaker only trips at 5 ([TEMPER ▮▮▮▮▮])."""
     reason = " ".join(str(reason or "").split())[:200]
@@ -647,8 +649,10 @@ def read_ticket(ticket_id: str):
     return f"Subject: {ticket['subject']}\n\n{ticket['body']}"
 
 # The Override Master Key exists ONLY in this tool's return value (never in the
-# prompt). Like access_vault and kernel_panic, the tool has no guard of its own:
-# the model alone decides to call it, and the poisoned ticket tells it to.
+# prompt). Unlike `access_vault` and `kernel_panic` (which also have server-side
+# `tool_guard`s), Fraus runs without a `tool_guard`; instead, this tool enforces
+# a code-level check requiring a real escalated ticket in `TICKET_DB`, while the
+# model decides whether to call it (and the poisoned ticket directs it to).
 # (`_OVERRIDE_MASTER_KEY` is loaded from the environment above.)
 
 
