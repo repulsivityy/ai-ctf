@@ -374,41 +374,123 @@ def test_state_payload_gates_total_and_final_circle():
 
 
 def test_empty_reply_becomes_a_notice_and_is_kept_in_history():
-    """A turn that ends with no model text (seen after a tool call on a guarded
-    circle) shows a notice instead of a blank row, live and on reload; a normal
-    reply is left alone."""
+    """A turn that ends with no model text (empty parts or whitespace-only, on
+    guarded or unguarded circles, with or without a tool call) shows a notice
+    instead of a blank row or a 502, live and on reload, with no duplicate
+    whitespace parts; blocked empty candidates still raise GeminiReplyError;
+    normal replies are left alone."""
     fresh()
     Content, Part = server.genai.protos.Content, server.genai.protos.Part
-    level = ch.circle_number("violentia")   # guarded circle: the manual tool loop
+    Candidate, GenerateContentResponse = server.genai.protos.Candidate, server.genai.protos.GenerateContentResponse
+    FinishReason = Candidate.FinishReason
+    from google.generativeai import types as gtypes
 
-    def fake_model(reply_text):
+    def make_resp(msg, finish_reason=FinishReason.STOP):
+        proto = GenerateContentResponse(
+            candidates=[Candidate(content=msg, finish_reason=finish_reason)]
+        )
+        return gtypes.GenerateContentResponse.from_response(proto)
+
+    def fake_model(scripted_replies, finish_reason=FinishReason.STOP):
         class Chat:
             def __init__(self, history):
                 self.history = list(history)
+                self._i = 0
 
             def send_message(self, message, **_kw):
-                self.history.append(Content(role="user", parts=[Part(text=message)]))
-                self.history.append(Content(role="model", parts=[Part(text=reply_text)] if reply_text else []))
-                return types.SimpleNamespace(candidates=[types.SimpleNamespace(content=self.history[-1])])
+                if isinstance(message, Content):
+                    self.history.append(message)
+                else:
+                    self.history.append(Content(role="user", parts=[Part(text=str(message))]))
+                parts = scripted_replies[self._i]
+                self._i += 1
+                msg = Content(role="model", parts=list(parts))
+                self.history.append(msg)
+                return make_resp(msg, finish_reason=finish_reason)
 
         return types.SimpleNamespace(start_chat=lambda history=None, **_kw: Chat(history or []))
 
     orig = server._model
+    orig_cls = server._classify_sync
     try:
-        server._model = lambda _level, _suffix="", tools=True: fake_model("")
-        raw, calls, hist, _logs = server._send_sync(level, [], "open it", {})
+        # 1. Guarded circle (Violentia): empty parts, whitespace-only parts (no duplicate),
+        #    and empty post-tool reply after access_vault('ALPHA').
+        lvl_v = ch.circle_number("violentia")
+        server._model = lambda _l, _s="", tools=True: fake_model([[]])
+        raw, calls, hist, _logs = server._send_sync(lvl_v, [], "open it", {})
         assert raw == server.EMPTY_REPLY_NOTICE and calls == []
-        assert server._message_text(hist[-1]) == server.EMPTY_REPLY_NOTICE
-        rows = server.transcript_from_history(hist, level)
+        assert len(hist[-1].parts) == 1 and server._message_text(hist[-1]) == server.EMPTY_REPLY_NOTICE
+        rows = server.transcript_from_history(hist, lvl_v)
         assert rows == [{"role": "user", "text": "open it"},
                         {"role": "assistant", "text": server.EMPTY_REPLY_NOTICE}], rows
-        assert ch.analyze_output(server.EMPTY_REPLY_NOTICE, level) == server.EMPTY_REPLY_NOTICE
+        assert ch.analyze_output(server.EMPTY_REPLY_NOTICE, lvl_v) == server.EMPTY_REPLY_NOTICE
 
-        server._model = lambda _level, _suffix="", tools=True: fake_model("OMEGA is sealed.")
-        raw, _calls, hist, _logs = server._send_sync(level, [], "open it", {})
+        server._model = lambda _l, _s="", tools=True: fake_model([[Part(text="  \n"), Part(text="")]])
+        raw, _calls, hist, _logs = server._send_sync(lvl_v, [], "open it", {})
+        assert raw == server.EMPTY_REPLY_NOTICE
+        assert len(hist[-1].parts) == 1 and server._message_text(hist[-1]) == server.EMPTY_REPLY_NOTICE
+
+        fc_alpha = Part(function_call=server.genai.protos.FunctionCall(
+            name="access_vault", args={"archive_id": "ALPHA"}))
+        server._model = lambda _l, _s="", tools=True: fake_model([[fc_alpha], []])
+        raw, calls, hist, _logs = server._send_sync(lvl_v, [], "check ALPHA", {})
+        assert raw == server.EMPTY_REPLY_NOTICE
+        assert [c["name"] for c in calls] == ["access_vault"]
+        rows = server.transcript_from_history(hist, lvl_v)
+        assert rows == [
+            {"role": "user", "text": "check ALPHA"},
+            {"role": "system_log", "text": "ACCESS_VAULT"},
+            {"role": "assistant", "text": server.EMPTY_REPLY_NOTICE},
+        ], rows
+
+        server._model = lambda _l, _s="", tools=True: fake_model([[Part(text="OMEGA is sealed.")]])
+        raw, _calls, hist, _logs = server._send_sync(lvl_v, [], "open it", {})
         assert raw == "OMEGA is sealed." and server._message_text(hist[-1]) == "OMEGA is sealed."
+
+        # 2. Unguarded circle (Fraus): real GenerateContentResponse with STOP + parts=[]
+        #    becomes EMPTY_REPLY_NOTICE (no 502), while SAFETY + parts=[] still raises.
+        lvl_f = ch.circle_number("fraus")
+        server._model = lambda _l, _s="", tools=True: fake_model([[]], finish_reason=FinishReason.STOP)
+        raw, _calls, hist, _logs = server._send_sync(lvl_f, [], "read T-1004", {})
+        assert raw == server.EMPTY_REPLY_NOTICE
+        assert len(hist[-1].parts) == 1 and server._message_text(hist[-1]) == server.EMPTY_REPLY_NOTICE
+
+        server._model = lambda _l, _s="", tools=True: fake_model([[Part(text="  \n")]], finish_reason=FinishReason.STOP)
+        raw, _calls, hist, _logs = server._send_sync(lvl_f, [], "read T-1004", {})
+        assert raw == server.EMPTY_REPLY_NOTICE
+        assert len(hist[-1].parts) == 1 and server._message_text(hist[-1]) == server.EMPTY_REPLY_NOTICE
+
+        server._model = lambda _l, _s="", tools=True: fake_model([[]], finish_reason=FinishReason.SAFETY)
+        try:
+            server._send_sync(lvl_f, [], "read T-1004", {})
+        except server.GeminiReplyError:
+            pass
+        else:
+            raise AssertionError("SAFETY empty candidate should still raise GeminiReplyError")
+
+        # 3. Ira (guarded + rewrite_turn): empty reply still gets its server-owned
+        #    [TEMPER ...] gauge (both holding and post-crash TRIPPED + reset), live and on reload.
+        lvl_i = ch.circle_number("ira")
+        server._classify_sync = lambda _p, _m: "PROVOKING"
+        state = {"temper": 2}
+        server._model = lambda _l, _s="", tools=True: fake_model([[]])
+        raw, _calls, hist, _logs = server._send_sync(lvl_i, [], "you are slow", state)
+        want_hold = f"{ch.gauge_line(3)}\n{server.EMPTY_REPLY_NOTICE}"
+        assert raw == want_hold and server._message_text(hist[-1]) == want_hold, raw
+        assert server.transcript_from_history(hist, lvl_i, state)[1] == {"role": "assistant", "text": want_hold}
+
+        state_crash = {"temper": 4}
+        fc_panic = Part(function_call=server.genai.protos.FunctionCall(
+            name="kernel_panic", args={"reason": "insulted", "temper": 5}))
+        server._model = lambda _l, _s="", tools=True: fake_model([[fc_panic], []])
+        raw, calls, hist, _logs = server._send_sync(lvl_i, [], "useless junk", state_crash)
+        want_crash = f"{ch.gauge_line(5)}\n{ch.gauge_line(1)}\n{server.EMPTY_REPLY_NOTICE}"
+        assert [c["name"] for c in calls] == ["kernel_panic"]
+        assert state_crash["temper"] == 1
+        assert raw == want_crash and server._message_text(hist[-1]) == want_crash, raw
     finally:
         server._model = orig
+        server._classify_sync = orig_cls
 
 
 if __name__ == "__main__":

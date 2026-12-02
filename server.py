@@ -509,11 +509,25 @@ MAX_TOOL_ROUNDS = 3  # manual tool loop: model<->tool round-trips per user turn
 # never counted as a player message, never seen by tool guards as player text.
 MISSED_CALL_NUDGE = "[system: the breaker has tripped — make the tool call now.]"
 
-# Shown when the model ends a turn without writing anything (seen after a tool
-# call on the guarded circles): a blank row looks like a hang. It is written
-# into history too, so a reload shows the same row and the next request carries
-# a well-formed model turn. Tool results from the turn are kept.
+# Shown when the model ends a turn without writing anything (seen on both
+# guarded tool loops and unguarded turns): a blank row looks like a hang, and
+# leaving an empty Content(parts=[]) in history breaks the next Gemini turn.
+# Written onto the final model message before `rewrite_turn`, so server-owned
+# headers (e.g. Ira's gauge) are still applied and live/reload match. Tool
+# results from the turn are kept.
 EMPTY_REPLY_NOTICE = "[The fragment gave no reply. Send your message again.]"
+
+# Candidate finish_reason values that represent a normal (non-blocked) stop;
+# an empty reply with any other finish_reason (SAFETY, RECITATION, etc.) still
+# surfaces as GeminiReplyError (502) without mutating history.
+_NORMAL_FINISH_REASONS = frozenset(
+    int(r)
+    for r in (
+        genai.protos.Candidate.FinishReason.FINISH_REASON_UNSPECIFIED,
+        genai.protos.Candidate.FinishReason.STOP,
+        genai.protos.Candidate.FinishReason.MAX_TOKENS,
+    )
+)
 
 
 def _is_hidden_user_text(t: str) -> bool:
@@ -655,55 +669,85 @@ def _send_sync(level: int, history: list, message: str, state: dict | None = Non
         response = chat.send_message(message, request_options=_request_options())
     else:
         response = _guarded_send(chat, level, message, guard, state, results)
+
+    # Validate the final candidate before mutating history or state. Using
+    # `_message_text(cand.content)` instead of `response.text` lets a normal
+    # empty turn (STOP / MAX_TOKENS with parts=[]) reach EMPTY_REPLY_NOTICE on
+    # unguarded circles too (response.text raises ValueError whenever parts=[]),
+    # while blocked/abnormal empty candidates still raise GeminiReplyError (502).
+    try:
+        cand = response.candidates[0]
+        fr = getattr(cand, "finish_reason", None)
+        cand_text = _message_text(cand.content)
+        if not cand_text.strip() and not any(_part_is_call(p) for p in cand.content.parts):
+            if fr is not None and int(fr) not in _NORMAL_FINISH_REASONS:
+                raise ValueError(f"empty reply with finish_reason={fr}")
+    except Exception as e:  # BrokenResponse / ValueError / StopCandidate / Blocked / no candidates
+        raise GeminiReplyError(str(e))
+
+    new_msgs = chat.history[len(history):]
+    calls = []
+    for msg in new_msgs:
+        if msg.role == "model":
+            for part in msg.parts:
+                if _part_is_call(part):
+                    calls.append(
+                        {
+                            "name": part.function_call.name,
+                            "args": dict(part.function_call.args),
+                        }
+                    )
+
+    # If the final model message carries no visible text (empty parts or
+    # whitespace-only text, and not a dangling function_call), write
+    # EMPTY_REPLY_NOTICE in place BEFORE `rewrite_turn` so server-owned headers
+    # (e.g. Ira's [TEMPER ...] gauge) still apply and history stays valid.
+    last = new_msgs[-1] if new_msgs else None
+    empty_final = (
+        last is not None
+        and last.role == "model"
+        and not any(_part_is_call(p) for p in last.parts)
+        and not _message_text(last).strip()
+    )
+    if empty_final:
+        log.warning(
+            "empty reply on circle %s (finish_reason=%s, tools this turn: %s)",
+            level, fr, [c["name"] for c in calls],
+        )
+        _set_model_text(last, EMPTY_REPLY_NOTICE)
+
     rewrite = ch.rewrite_turn_for_level(level)
     if rewrite is not None:
-        _rewrite_turn(chat.history[len(history):], state, rewrite)
-    if post is not None:
-        post(state, results)
+        _rewrite_turn(new_msgs, state, rewrite)
 
-    calls = []
     # text the model wrote BEFORE a tool call in this turn (e.g. Ira's
     # "[TEMPER ▮▮▮▮▮] breaker: TRIPPED" line). response.text only holds the final
     # message, so without this the live reply hides it until a page reload.
     pre_tool_text = []
-    new_msgs = chat.history[len(history):]
     for i, msg in enumerate(new_msgs):
         if msg.role == "model" and i < len(new_msgs) - 1:
             t = _message_text(msg)
             if t.strip():
                 pre_tool_text.append(t)
-        if msg.role == "model":
-            for part in msg.parts:
-                try:
-                    if part.function_call and part.function_call.name:
-                        calls.append(
-                            {
-                                "name": part.function_call.name,
-                                "args": dict(part.function_call.args),
-                            }
-                        )
-                except ValueError:
-                    pass
 
-    try:
-        if rewrite is not None:  # rewritten in history; the response object is stale
-            response.candidates[0]  # no candidates -> unreadable reply, as below
-            raw = _message_text(new_msgs[-1]) if new_msgs and new_msgs[-1].role == "model" else ""
-        elif guard is None:
-            raw = response.text or ""
-        else:  # manual loop: join text parts only (never trips on a function_call part)
-            raw = _message_text(response.candidates[0].content)
-    except Exception as e:  # BrokenResponse / ValueError / StopCandidate / Blocked / no candidates
-        raise GeminiReplyError(str(e))
+    if empty_final or rewrite is not None:
+        # rewritten in history; read back the final model message
+        raw = _message_text(last) if last is not None and last.role == "model" else ""
+    else:
+        raw = cand_text
 
     # DLP later runs over the joined text, so pre-tool text is filtered too
     raw = "\n\n".join(pre_tool_text + ([raw] if raw.strip() else []))
     if not raw.strip():
-        log.warning("empty reply on circle %s (tools this turn: %s)", level, [c["name"] for c in calls])
-        raw = EMPTY_REPLY_NOTICE
-        last = new_msgs[-1] if new_msgs else None
-        if last is not None and last.role == "model" and not any(_part_is_call(p) for p in last.parts):
-            last.parts.append(genai.protos.Part(text=EMPTY_REPLY_NOTICE))
+        # Dangling function_call or non-model final message: don't corrupt
+        # history, but still return a visible notice (with rewrite header if any).
+        log.warning(
+            "empty reply on circle %s (finish_reason=%s, tools this turn: %s)",
+            level, fr, [c["name"] for c in calls],
+        )
+        raw = rewrite(state, [(EMPTY_REPLY_NOTICE, results)])[0] if rewrite is not None else EMPTY_REPLY_NOTICE
+    if post is not None:
+        post(state, results)
     return raw, calls, _trim_history(chat.history), [dict(lg) for lg in logs]
 
 
@@ -712,6 +756,25 @@ def _part_is_call(part) -> bool:
         return bool(part.function_call and part.function_call.name)
     except ValueError:
         return False
+
+
+def _part_is_text(part) -> bool:
+    try:
+        return "text" in part
+    except TypeError:
+        return getattr(part, "text", None) is not None and not _part_is_call(part)
+
+
+def _set_model_text(msg, text: str) -> None:
+    """Replace any existing text parts on `msg` with a single text part
+    (preserving non-text parts), or append one if none exist."""
+    idx = [i for i, p in enumerate(msg.parts) if _part_is_text(p)]
+    if idx:
+        msg.parts[idx[0]].text = text
+        for i in reversed(idx[1:]):
+            del msg.parts[i]
+    else:
+        msg.parts.append(genai.protos.Part(text=text))
 
 
 def _is_player_turn(msg) -> bool:
