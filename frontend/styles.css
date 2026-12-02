@@ -246,8 +246,28 @@ button, input, textarea, select { font: inherit; color: inherit; }
   overflow-x: auto; margin: 8px 0;
 }
 .row--assistant pre code { border: 0; padding: 0; background: none; }
-.row--assistant ol, .row--assistant ul { margin: 6px 0 8px 20px; }
+.row--assistant ol, .row--assistant ul { margin: 6px 0 8px 28px; }
 .row--assistant li { margin: 2px 0; }
+.row--assistant a { color: var(--phos); text-decoration: underline; text-underline-offset: 2px; }
+.row--assistant a:hover { color: #eafff0; }
+.row--assistant blockquote {
+  border-left: 2px solid var(--line); padding-left: 12px; margin: 8px 0; color: var(--ash);
+}
+.row--assistant table {
+  border-collapse: collapse; margin: 8px 0; font-size: 12.5px;
+  max-width: 100%; display: block; overflow-x: auto;
+}
+.row--assistant th, .row--assistant td { border: 1px solid var(--line); padding: 5px 9px; }
+.row--assistant th { background: var(--panel); color: #eafff0; font-weight: 600; }
+.row--assistant h1, .row--assistant h2, .row--assistant h3,
+.row--assistant h4, .row--assistant h5, .row--assistant h6 {
+  font-family: var(--disp); color: #eafff0; letter-spacing: 0.08em;
+  margin: 10px 0 6px; line-height: 1.25;
+}
+.row--assistant hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.row--assistant input[type="checkbox"] {
+  accent-color: var(--phos); vertical-align: middle; margin-right: 4px;
+}
 .row--system_log {
   align-self: stretch;
   font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase;

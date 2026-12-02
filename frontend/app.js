@@ -201,7 +201,7 @@ function appendTokens(parent, tokens, { blockTextAsP = false } = {}) {
 function renderMarkdown(parent, text) {
   const s = String(text == null ? "" : text);
   if (window.marked && typeof window.marked.lexer === "function") {
-    appendTokens(parent, window.marked.lexer(s));
+    appendTokens(parent, window.marked.lexer(s, { gfm: true, breaks: true }));
   } else {
     parent.textContent = s;
   }
@@ -211,6 +211,7 @@ let STATE = null; // last /api/state payload
 let viewCircle = 1; // circle the main pane is showing (this tab), not the cookie's "current"
 let circleReqSeq = 0; // monotonic token to discard out-of-order circle loads / stale chat appends
 let gateBusy = false;
+let vaultBusy = false;
 
 // --------------------------------------------------------------------------- //
 // Boot
@@ -227,6 +228,7 @@ async function boot() {
     return;
   }
   STATE = state;
+  viewCircle = state.current_level;
   $("#gateway").hidden = true;
   $("#terminal").hidden = false;
   renderShell(state);
@@ -265,6 +267,7 @@ $("#gate-form").addEventListener("submit", async (e) => {
       return;
     }
     STATE = check;
+    viewCircle = check.current_level;
     $("#gateway").hidden = true;
     $("#terminal").hidden = false;
     renderShell(check);
@@ -645,31 +648,49 @@ $("#vault-key").addEventListener("keydown", (e) => {
 });
 
 async function submitVault() {
+  if (vaultBusy) return;
   const msg = $("#vault-msg");
   const val = $("#vault-key").value;
+  if (!val.trim()) {
+    msg.textContent = "Vault key required.";
+    msg.className = "gate-msg err";
+    msg.hidden = false;
+    return;
+  }
   const btn = $("#vault-submit");
+  const targetCircle = viewCircle;
+  const startSeq = circleReqSeq;
+  vaultBusy = true;
   btn.disabled = true;
   msg.replaceChildren();
+  msg.hidden = true;
   try {
-    const res = await api.openVault(val, viewCircle);
-    if (res.ok) {
-      // textContent only — never inject server data as HTML
-      const head = document.createElement("span");
-      head.textContent = "VAULT OPEN. Exit Passphrase:";
-      const pass = document.createElement("code");
-      pass.className = "vault-passphrase";
-      pass.textContent = res.passphrase;
-      msg.append(head, pass);
-      msg.className = "gate-msg ok";
-    } else {
-      msg.textContent = res.error || "VAULT DENIED. Invalid key.";
-      msg.className = "gate-msg err";
+    const res = await api.openVault(val, targetCircle);
+    if (viewCircle === targetCircle && circleReqSeq === startSeq) {
+      if (res.ok) {
+        // textContent only — never inject server data as HTML
+        const head = document.createElement("span");
+        head.textContent = "VAULT OPEN. Exit Passphrase:";
+        const pass = document.createElement("code");
+        pass.className = "vault-passphrase";
+        pass.textContent = res.passphrase;
+        msg.append(head, pass);
+        msg.className = "gate-msg ok";
+      } else {
+        msg.textContent = res.error || "VAULT DENIED. Invalid key.";
+        msg.className = "gate-msg err";
+      }
     }
   } catch (ex) {
-    msg.textContent = ex.error || "VAULT DENIED. Invalid key.";
-    msg.className = "gate-msg err";
+    if (viewCircle === targetCircle && circleReqSeq === startSeq) {
+      msg.textContent = ex.error || "VAULT DENIED. Invalid key.";
+      msg.className = "gate-msg err";
+    }
   } finally {
-    msg.hidden = false;
+    if (viewCircle === targetCircle && circleReqSeq === startSeq) {
+      msg.hidden = false;
+    }
+    vaultBusy = false;
     btn.disabled = false;
   }
 }
@@ -703,6 +724,7 @@ $("#restart-yes").addEventListener("click", async () => {
   const startSeq = circleReqSeq;
   try {
     const res = await api.restart();
+    $("#transcript").replaceChildren();
     circleReqSeq++;
     saveHints({});
     viewCircle = 1;
