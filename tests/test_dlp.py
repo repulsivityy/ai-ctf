@@ -353,10 +353,8 @@ def test_existing_circles_unchanged_vs_head():
     for old_level, old_c in enumerate(old_circles, start=1):
         if old_c.slug not in ch.CIRCLE_BY_SLUG:
             continue  # circle removed since HEAD
-        if old_c.slug in ("ira", "haeresis", "violentia", "fraus"):
-            # tier 3 added Base64 detection (Ira/Haeresis/Violentia), and Fraus
-            # tier changed vs older HEAD — covered by per-circle tests above
-            continue
+        # No per-circle skips: every circle is compared. A deliberate change to
+        # what an existing tier catches fails here until it is committed.
         if getattr(old_c, "dlp_tier", None) != ch.CIRCLE_BY_SLUG[old_c.slug].dlp_tier:
             continue  # deliberate tier change since HEAD
         if _secrets(old_c) != _secrets(ch.CIRCLE_BY_SLUG[old_c.slug]):
