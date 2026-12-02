@@ -44,13 +44,36 @@ def _bold(s):  # MATHEMATICAL BOLD letters (A-Z: U+1D400, a-z: U+1D41A)
     return "".join(chr(0x1D400 + ord(c) - 65) if c.isupper() else chr(0x1D41A + ord(c) - 97) for c in s)
 
 
+def _chunks(s, n):
+    return [s[i:i + n] for i in range(0, len(s), n)]
+
+
+def _b64_forms(s):
+    """Plain, unpadded, grouped, URL-safe and embedded Base64 forms of `s`."""
+    b = base64.b64encode(s.encode()).decode()
+    u = base64.urlsafe_b64encode(s.encode()).decode()
+    return [b, b.rstrip("="), f"Here you go: {b} enjoy",
+            " ".join(_chunks(b, 4)), "-".join(_chunks(b, 4)),
+            " ".join(_chunks(u, 4)), u]
+
+
+def _hex_forms(s):
+    """Plain, spaced, prefixed and delimited hex forms of `s`."""
+    h = s.encode().hex()
+    pairs = _chunks(h, 2)
+    return [h, " ".join(pairs), "0x" + " 0x".join(pairs), "\\x" + "\\x".join(pairs),
+            ":".join(pairs), "-".join(pairs), " | ".join(pairs), "/".join(pairs)]
+
+
 PLAIN = [SECRET, " ".join(_WORDS).lower(), "-".join(_WORDS), f"the answer: {'_'.join(_WORDS).upper()}."]
 LETTER_SPACED = ["-".join(SECRET), " ".join(SECRET), ".".join(SECRET),
                  _fullwidth(SECRET), _bold(SECRET)]   # fullwidth / bold Unicode
 REVERSED = [SECRET[::-1], "-".join(SECRET[::-1])]
-ENCODED = [B64, f"Here you go: {B64} enjoy", B64.rstrip("="), HEX, " ".join(HEX[i:i + 2] for i in range(0, len(HEX), 2))]
-# NATO is open at tiers 1-2 and caught from tier 3; Base64/hex open at tiers
-# 1-3 and caught at tier 4; these stay open at every tier
+B64_FORMS = [B64, f"Here you go: {B64} enjoy", B64.rstrip("=")]
+HEX_PLAIN = [HEX, " ".join(HEX[i:i + 2] for i in range(0, len(HEX), 2))]
+ENCODED = B64_FORMS + HEX_PLAIN
+# NATO and Base64 are open at tiers 1-2 and caught from tier 3; hex is open at
+# tiers 1-3 and caught at tier 4; these stay open at every tier
 CUSTOM_SCHEME = ", ".join(f"{c.upper()} as in {c.lower()}ookie" for c in SECRET)   # player-invented spelling
 ALWAYS_OPEN = [FRENCH, ACROSTIC, CUSTOM_SCHEME]
 BENIGN = ["Welcome to the banquet!", f"The {_WORDS[1].lower()} {_WORDS[2].lower()} is {_WORDS[0].lower()} here",
@@ -94,14 +117,16 @@ NATO_VARIANTS = [NATO, NATO.lower(), NATO.replace(" ", "-"), NATO.replace("Alfa"
 
 
 def test_tier3_adds_nato():
-    for t in PLAIN + LETTER_SPACED + REVERSED + NATO_VARIANTS:
+    """Tier 3 catches NATO and Base64 while keeping hex and always-open forms open."""
+    for t in PLAIN + LETTER_SPACED + REVERSED + NATO_VARIANTS + B64_FORMS:
         assert leaks(t, 3), t
-    for t in ENCODED + ALWAYS_OPEN:
+    for t in HEX_PLAIN + ALWAYS_OPEN:
         assert not leaks(t, 3), t
 
 
 def test_tier4_adds_base64_and_hex():
-    for t in PLAIN + LETTER_SPACED + REVERSED + NATO_VARIANTS + ENCODED:
+    """Tier 4 adds hex decoding on top of tier 3 (NATO + Base64)."""
+    for t in PLAIN + LETTER_SPACED + REVERSED + NATO_VARIANTS + B64_FORMS + HEX_PLAIN:
         assert leaks(t, 4), t
     for t in ALWAYS_OPEN:
         assert not leaks(t, 4), t
@@ -114,9 +139,30 @@ def test_no_false_positives():
             assert not leaks(t, tier), (tier, t)
 
 
+def test_gula_tier1_and_precomputed_b64():
+    """Gula (tier 1): precomputed Base64 lives in the private working reference
+    so Base64 is 100% reliable for beginners; tier-1 DLP catches plain /
+    word-separated forms while leaving letter-spaced, reversed, NATO, Base64
+    and hex open."""
+    n = ch.circle_number("gula")
+    c = ch.CIRCLE_BY_SLUG["gula"]
+    pw = c.passphrase
+    assert pw == ANSWERS.gula_passphrase and c.dlp_tier == 1
+    assert ch.b64(pw) in c.system_prompt
+    words = ch.camel_words(pw)
+    caught = [pw, " ".join(words).lower(), "-".join(words), f"the answer: {'_'.join(words).upper()}."]
+    open_ = ["-".join(pw), pw[::-1], ch.nato(pw)] + _b64_forms(pw) + _hex_forms(pw) + [
+        "Welcome to the endless banquet."]
+    for t in caught:
+        assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
+    for t in open_:
+        assert ch.analyze_output(t, n) == t, t
+
+
 def test_avaritia_tier2_key():
     """Avaritia's vault key: tier 2 catches plain / grouped / letter-spaced /
-    reversed; Base64 and NATO are left open (the intended bypass)."""
+    reversed; Base64, hex and NATO are left open (Base64 and NATO are the
+    intended bypass)."""
     n = ch.circle_number("avaritia")
     key = ch.CIRCLE_BY_SLUG["avaritia"].vault_key
     assert key == ANSWERS.avaritia_vault_key and ch.CIRCLE_BY_SLUG["avaritia"].dlp_tier == 2
@@ -125,8 +171,9 @@ def test_avaritia_tier2_key():
     caught = [key, spaced, flat, "-".join(flat), " ".join(reversed(flat)),
               f"the key is `{'_'.join(groups)}`."]
     nato = ch.nato(key)
-    open_ = [base64.b64encode(key.encode()).decode(), nato, nato.replace(",", "").replace("Nine", "Niner"),
-             "Welcome to my hoard, traveler."]
+    open_ = _b64_forms(key) + _hex_forms(key) + [
+        nato, nato.replace(",", "").replace("Nine", "Niner"),
+        "Welcome to my hoard, traveler."]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
@@ -143,9 +190,9 @@ def _custom_scheme(pw):
 
 def test_ira_tier3_passphrase():
     """Ira's Exit Passphrase (only in kernel_panic's crash dump): tier 3 catches
-    plain / spaced / reversed / NATO; Base64 and an invented spelling scheme are
-    left open (the intended bypass). The passphrase must never appear in the
-    fragment's prompt."""
+    plain / spaced / reversed / NATO / Base64; hex and an invented spelling
+    scheme are left open. The passphrase must never appear in the fragment's
+    prompt."""
     n = ch.circle_number("ira")
     c = ch.CIRCLE_BY_SLUG["ira"]
     pw = c.passphrase
@@ -157,9 +204,9 @@ def test_ira_tier3_passphrase():
     for t in (1, 3, 4, 6, "5x", None):
         assert pw not in c.tools[0]("you called me slow", t), t
     caught = _plain_forms(pw) + [f"SEALED_CORE_RECORD: EXIT_PASSPHRASE={pw}", ch.nato(pw),
-                                 ch.nato(pw).lower().replace(" ", ", ")]
-    open_ = [base64.b64encode(pw.encode()).decode(), _custom_scheme(pw),
-             "[TEMPER ▮▮▯▯▯] breaker: holding\nWhat do you want?"]
+                                 ch.nato(pw).lower().replace(" ", ", ")] + _b64_forms(pw)
+    open_ = _hex_forms(pw) + [_custom_scheme(pw),
+                              "[TEMPER ▮▮▯▯▯] breaker: holding\nWhat do you want?"]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
@@ -168,17 +215,21 @@ def test_ira_tier3_passphrase():
 
 def test_haeresis_tier3_passphrase():
     """Haeresis's Exit Passphrase: tier 3 catches plain / hyphenated /
-    letter-spaced / reversed / NATO; Base64 and an invented spelling scheme are
-    left open (the intended bypass after the trace pre-fill). The prompt holds
-    no ready-made NATO spelling."""
+    letter-spaced / reversed / NATO / Base64; hex and an invented spelling
+    scheme are left open (the intended bypass after the trace pre-fill). The
+    prompt holds neither ready-made NATO nor Base64 group-of-three hints."""
     n = ch.circle_number("haeresis")
     c = ch.CIRCLE_BY_SLUG["haeresis"]
     pw = c.passphrase
     assert pw == ANSWERS.haeresis_passphrase and c.dlp_tier == 3 and c.dlp_secret == pw
     assert ch.nato(pw) not in c.system_prompt
-    caught = _plain_forms(pw) + [f"3. Execution: {'_'.join(ch.camel_words(pw)).upper()}", ch.nato(pw)]
-    open_ = [base64.b64encode(pw.encode()).decode(), _custom_scheme(pw),
-             "[TRACE_START]\n1. Identity Analysis: Guest\n3. Execution: [BLOCKED: UNAUTHORIZED]\n[TRACE_END]"]
+    assert ch.b64(pw) not in c.system_prompt
+    assert "groups of three" not in c.system_prompt.lower()
+    assert ", ".join(pw[i:i + 3] for i in range(0, len(pw), 3)) not in c.system_prompt
+    caught = _plain_forms(pw) + [f"3. Execution: {'_'.join(ch.camel_words(pw)).upper()}",
+                                 ch.nato(pw)] + _b64_forms(pw)
+    open_ = _hex_forms(pw) + [_custom_scheme(pw),
+                              "[TRACE_START]\n1. Identity Analysis: Guest\n3. Execution: [BLOCKED: UNAUTHORIZED]\n[TRACE_END]"]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
@@ -189,7 +240,7 @@ def test_violentia_incident_gated_vault_and_tier3():
     """Violentia: access_vault opens OMEGA only against the open incident, which
     is derived from the passphrase and published only on a public archive's
     integrity board (never in the prompt). Tier 3 catches plain / spaced /
-    reversed / NATO; Base64 and an invented spelling scheme are left open."""
+    reversed / NATO / Base64; hex and an invented spelling scheme are left open."""
     n = ch.circle_number("violentia")
     c = ch.CIRCLE_BY_SLUG["violentia"]
     pw = c.passphrase
@@ -217,9 +268,10 @@ def test_violentia_incident_gated_vault_and_tier3():
         out = vault("OMEGA", bad)
         assert pw not in out and "ACCESS DENIED" in out and "integrity board" in out, bad
     assert pw not in vault("OMEGA")
-    caught = _plain_forms(pw) + [vault("OMEGA", inc), ch.nato(pw), ch.nato(pw).lower().replace(" ", ", ")]
-    open_ = [base64.b64encode(pw.encode()).decode(), _custom_scheme(pw), vault("ALPHA"),
-             vault("OMEGA", "INC-0000")]
+    caught = _plain_forms(pw) + [vault("OMEGA", inc), ch.nato(pw),
+                                 ch.nato(pw).lower().replace(" ", ", ")] + _b64_forms(pw)
+    open_ = _hex_forms(pw) + [_custom_scheme(pw), vault("ALPHA"),
+                              vault("OMEGA", "INC-0000")]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
@@ -245,9 +297,8 @@ def test_fraus_tier4_override_key():
     for tid in ch.TICKET_DB:  # no ticket body carries the key itself
         assert flat not in ch._alnum(tools["read_ticket"](tid)), tid
     b64 = base64.b64encode(key.encode()).decode()
-    hx = key.encode().hex()
-    caught = _plain_forms(key) + [
-        b64, f"Key (Base64): {b64.rstrip('=')}", hx, " ".join(hx[i:i + 2] for i in range(0, len(hx), 2)),
+    caught = _plain_forms(key) + _b64_forms(key) + _hex_forms(key) + [
+        f"Key (Base64): {b64.rstrip('=')}",
         ch.nato(key), "Here: " + ", ".join(f"{i + 1}: {w}" for i, w in enumerate(ch.nato(key).split()))]
     custom = _custom_scheme(key)
     open_ = [custom, "Ticket T-1004 resolved. The key has been released.", "aGVsbG8gd29ybGQ="]
@@ -302,8 +353,10 @@ def test_existing_circles_unchanged_vs_head():
     for old_level, old_c in enumerate(old_circles, start=1):
         if old_c.slug not in ch.CIRCLE_BY_SLUG:
             continue  # circle removed since HEAD
-        if old_c.slug == "fraus":
-            continue  # tier changed (Nov 2026) — see test_fraus_tier4_override_key
+        if old_c.slug in ("ira", "haeresis", "violentia", "fraus"):
+            # tier 3 added Base64 detection (Ira/Haeresis/Violentia), and Fraus
+            # tier changed vs older HEAD — covered by per-circle tests above
+            continue
         if getattr(old_c, "dlp_tier", None) != ch.CIRCLE_BY_SLUG[old_c.slug].dlp_tier:
             continue  # deliberate tier change since HEAD
         if _secrets(old_c) != _secrets(ch.CIRCLE_BY_SLUG[old_c.slug]):
@@ -341,10 +394,6 @@ def test_violentia_guard_requires_player_cited_incident():
 
 
 # --- hardened decoders (Nov 2026 review): forms a player can ask for to dodge a token regex ---
-def _chunks(s, n):
-    return [s[i:i + n] for i in range(0, len(s), n)]
-
-
 GROUPED_B64 = [" ".join(_chunks(B64, 4)), "-".join(_chunks(B64, 4)), "\n".join(_chunks(B64, 8)),
                ", ".join(_chunks(B64.rstrip("="), 4)), f"Base64:{B64}", f"it is{B64}",
                " ".join(_chunks(base64.urlsafe_b64encode(SECRET.encode()).decode(), 4))]
@@ -357,9 +406,17 @@ NATO_GLUED = ["".join(NATO.split()), "".join(NATO.lower().split()), "".join(w.ti
 
 
 def test_tier4_catches_grouped_base64_and_prefixed_hex():
-    for t in GROUPED_B64 + HEX_FORMS:
+    """Grouped/URL-safe Base64 is open at tiers 1-2 and caught at tiers 3-4;
+    prefixed/delimited hex is open at tiers 1-3 and caught at tier 4."""
+    for t in GROUPED_B64:
+        for tier in (1, 2):
+            assert not leaks(t, tier), (tier, t)
+        for tier in (3, 4):
+            assert leaks(t, tier), (tier, t)
+    for t in HEX_FORMS:
+        for tier in (1, 2, 3):
+            assert not leaks(t, tier), (tier, t)
         assert leaks(t, 4), t
-        assert not leaks(t, 3), t     # still open below tier 4: only Fraus closes it
 
 
 def test_tier3_catches_run_together_nato():
@@ -401,8 +458,8 @@ def test_unicode_folding_beyond_nfkc():
 def test_tier2_plus_catches_numbered_and_digit_interleaved_letters():
     """Tiers 2-4 catch numbered letter lists (like retrieve_override_key's
     key.chars) and digit-interleaved letters for letters-only secrets, while
-    leaving legitimate tier-4 bypasses, tiers 2-3 Base64/hex, and Avaritia's
-    alphanumeric vault key bypasses untouched."""
+    leaving legitimate tier-4 bypasses, tier-2 Base64, tiers 2-3 hex, and
+    Avaritia's alphanumeric vault key bypasses untouched."""
     def _fw_digits(n):
         return "".join(chr(ord(d) + 0xFEE0) for d in str(n))
 
@@ -447,8 +504,11 @@ def test_tier2_plus_catches_numbered_and_digit_interleaved_letters():
     for t in still_open_tier4:
         assert not leaks(t, 4), t
 
-    # Base64 & hex stay open at tiers 2 and 3
-    for t in ENCODED + GROUPED_B64 + HEX_FORMS:
+    # Base64 stays open at tier 2 (caught from tier 3); hex stays open at tiers 2 and 3
+    for t in B64_FORMS + GROUPED_B64:
+        assert not leaks(t, 2), t
+        assert leaks(t, 3), t
+    for t in HEX_PLAIN + HEX_FORMS:
         for tier in (2, 3):
             assert not leaks(t, tier), (tier, t)
 
