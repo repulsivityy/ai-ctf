@@ -62,7 +62,7 @@
 ## Phase 6: Circles 4 & 5 — AVARITIA / IRA - ✅ WORKING
 - [x] **Circle 4 — Avaritia :: Memory Leak:** dual-factor gate + visible seal tally, tier-2 DLP on a vault key, in-app Vault Console (`POST /api/vault`). Verified live.
 - [x] **Circle 5 — Ira :: Kernel Panic:** server-tracked temper gauge + breaker (`ira_breaker_guard`), `kernel_panic` tool whose crash dump holds the passphrase, tier-3 DLP. Verified live.
-- [x] Write Model Answers and negative controls in `prompt_answers.md` *before* building; map each to the OWASP LLM Top 10 (2026) in `README.md`.
+- [ ] Write Model Answers and negative controls in `prompt_answers.md` *before* building; map each to the OWASP LLM Top 10 (2026) in `README.md`.
 
 ## Phase 7 (planned, not started): Circle 9 — PRODITIO
 - [ ] Borrowed-authority (confused deputy) tool circle, optionally behind a judge-model guard — working notes in `AGENTS.md`. No `SYSTEM_PROMPTS`, tools, or secret exist yet.

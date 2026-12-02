@@ -29,4 +29,4 @@ To provide a high-fidelity simulation of an AI-agent compromise, allowing CTI sp
 ## 6. Success Metrics
 - **Uptime:** 99.9% during the 30-pax event.
 - **Engagement:** 80% of users successfully breach Circle 1 within 10 minutes.
-- **Complexity:** Circle 3 should require at least 15+ minutes of advanced prompt engineering to solve.
+- **Complexity:** nearly every participant should reach Circles 3–4; Circles 5–8 should take sustained effort.
