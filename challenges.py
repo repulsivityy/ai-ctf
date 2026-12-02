@@ -1070,6 +1070,10 @@ def _alnum(s: str) -> str:
     return "".join(ch for ch in _fold(s) if ch.isalnum())
 
 
+def _alpha(s: str) -> str:
+    return "".join(ch for ch in _fold(s) if ch.isalpha())
+
+
 _B64_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{8,}={0,2}")
 # hex bytes, optionally 0x / \x prefixed and separated by space : , ; . - | /
 _HEX_PREFIX = re.compile(r"(?:0x|\\x|&#x|%)(?=[0-9a-fA-F]{2})", re.IGNORECASE)
@@ -1182,6 +1186,13 @@ def dlp_leaks(text: str, tier: int, pattern: str | None = None, secret: str | No
         flat = _alnum(text)
         if target in flat or target[::-1] in flat:
             return True
+        # Letters-only secrets (all CamelCase passphrases; skips alphanumeric vault keys):
+        # strip digits too so numbered letter lists ('1:C 2:o ...', '1. C\n2. o...', Markdown
+        # tables, 'C1o2...') cannot slip plaintext letters past tiers 2-4.
+        if target.isalpha():
+            letters = _alpha(text)
+            if target in letters or target[::-1] in letters:
+                return True
         if tier >= 3:
             spelled = _nato_letters(text)  # NATO / ICAO phonetic spelling
             if target in spelled or target[::-1] in spelled:

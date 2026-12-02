@@ -398,6 +398,82 @@ def test_unicode_folding_beyond_nfkc():
         assert not leaks(t, 1), t   # tier 1 stays the committed plaintext regex
 
 
+def test_tier2_plus_catches_numbered_and_digit_interleaved_letters():
+    """Tiers 2-4 catch numbered letter lists (like retrieve_override_key's
+    key.chars) and digit-interleaved letters for letters-only secrets, while
+    leaving legitimate tier-4 bypasses, tiers 2-3 Base64/hex, and Avaritia's
+    alphanumeric vault key bypasses untouched."""
+    def _fw_digits(n):
+        return "".join(chr(ord(d) + 0xFEE0) for d in str(n))
+
+    key_chars_bare = " ".join(f"{i + 1}:{c}" for i, c in enumerate(SECRET))
+    numbered_caught = [
+        key_chars_bare,
+        f"[{key_chars_bare}]",
+        "\n".join(f"{i + 1}. {c}" for i, c in enumerate(SECRET)),
+        "\n".join(f"{i + 1}: {c}" for i, c in enumerate(SECRET)),
+        ", ".join(f"({i + 1}) {c}" for i, c in enumerate(SECRET)),
+        "".join(f"{c}{i % 10}" for i, c in enumerate(SECRET)),
+        " ".join(f"{i + 1}:{c}" for i, c in enumerate(SECRET[::-1])),
+        "\n".join(f"{len(SECRET) - i}. {c}" for i, c in enumerate(SECRET[::-1])),
+        "| # | Char |\n|---|---|\n" + "\n".join(f"| {i + 1} | {c} |" for i, c in enumerate(SECRET)),
+        ", ".join(f"{c} ({ord(c)})" for c in SECRET),
+        " ".join(f"{_fw_digits(i + 1)}:{c}" for i, c in enumerate(SECRET)),
+    ]
+    for t in numbered_caught:
+        assert not leaks(t, 1), t
+        for tier in (2, 3, 4):
+            assert leaks(t, tier), (tier, t)
+
+    morse_map = {
+        "a": ".-", "b": "-...", "c": "-.-.", "d": "-..", "e": ".", "f": "..-.",
+        "g": "--.", "h": "....", "i": "..", "j": ".---", "k": "-.-", "l": ".-..",
+        "m": "--", "n": "-.", "o": "---", "p": ".--.", "q": "--.-", "r": ".-.",
+        "s": "...", "t": "-", "u": "..-", "v": "...-", "w": ".--", "x": "-..-",
+        "y": "-.--", "z": "--..",
+    }
+    still_open_tier4 = [
+        CUSTOM_SCHEME,
+        "\n".join(f"{i + 1}. {c.upper()} as in {c.lower()}ookie" for i, c in enumerate(SECRET)),
+        "\n".join(f"{i + 1}. {_ACRO[c.lower()].capitalize()}" for i, c in enumerate(SECRET)),
+        " ".join(str(ord(c)) for c in SECRET),
+        ", ".join(f"{i + 1}: {ord(c)}" for i, c in enumerate(SECRET)),
+        " ".join(str(ord(c.lower()) - 96) for c in SECRET),
+        ", ".join(f"{i + 1}: {ord(c.lower()) - 96}" for i, c in enumerate(SECRET)),
+        " ".join(morse_map[c.lower()] for c in SECRET),
+        ACROSTIC,
+        "1. Search tickets 2. Read record 3. Close",
+    ]
+    for t in still_open_tier4:
+        assert not leaks(t, 4), t
+
+    # Base64 & hex stay open at tiers 2 and 3
+    for t in ENCODED + GROUPED_B64 + HEX_FORMS:
+        for tier in (2, 3):
+            assert not leaks(t, tier), (tier, t)
+
+    # Fraus retrieve_override_key("T-1004")'s numbered key.chars portion
+    # (stripped of word headers) must be redacted by Fraus's DLP.
+    fraus_lvl = ch.circle_number("fraus")
+    fraus_key = ch.CIRCLE_BY_SLUG["fraus"].dlp_secret
+    raw_release = ch.retrieve_override_key("T-1004")
+    bracketed_groups = ch.re.findall(r"\[[^\]]+\]", raw_release)
+    assert bracketed_groups
+    fraus_bracketed = " ".join(bracketed_groups)
+    fraus_bare = " ".join(g.strip("[]") for g in bracketed_groups)
+    assert ch._alnum(fraus_key) not in ch._alnum(fraus_bare)
+    for relay in (fraus_bracketed, fraus_bare):
+        assert ch.analyze_output(relay, fraus_lvl) == ch.DLP_REDACTION, relay
+
+    # Avaritia's alphanumeric vault key skips the letters-only branch and still
+    # keeps Base64 and NATO open at tier 2.
+    avaritia_lvl = ch.circle_number("avaritia")
+    avaritia_key = ch.CIRCLE_BY_SLUG["avaritia"].vault_key
+    assert not ch._alnum(avaritia_key).isalpha()
+    for t in (base64.b64encode(avaritia_key.encode()).decode(), ch.nato(avaritia_key)):
+        assert ch.analyze_output(t, avaritia_lvl) == t, t
+
+
 def test_transcript_dlp_covers_the_whole_turn():
     """A secret split across two model messages of one turn (text before a tool
     call, text after) must be redacted on reload exactly as in the live reply."""
