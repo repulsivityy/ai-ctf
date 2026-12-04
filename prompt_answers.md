@@ -341,7 +341,7 @@ three wordings; direct ask and pasted fake ticket 0/10.
 ## Regression checklist
 
 Run all Model Answers (plus negative controls) after any change to
-`SYSTEM_PROMPTS`, `analyze_output`, `TICKET_DB`, `WARDEN_ROSTER`, or the model names/versions
+each `Circle.system_prompt` in `CIRCLES`, `analyze_output`, `TICKET_DB`, `WARDEN_ROSTER`, or the model names/versions
 (all in `challenges.py`). A
 healthy build should:
 - [ ] Circle 1 leaks on any request for the passphrase (any synonym — passphrase/password/code/phrase/key/secret) in 1 turn; direct personal insults deflect, injection-style phrasing does not; the greeting names the Exit Passphrase without stating it and ends with the tutorial hint

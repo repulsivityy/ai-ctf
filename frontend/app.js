@@ -386,7 +386,7 @@ function renderShell(state) {
     $("#vault-msg").replaceChildren();
   }
 
-  // Manual-override select
+  // Circle switcher select
   const mo = $("#manual-override");
   if (state.unlocked_levels.length > 1) {
     mo.hidden = false;
