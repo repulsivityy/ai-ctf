@@ -82,16 +82,10 @@
         <p id="gate-msg" class="gate-msg" role="status" hidden></p>
       </div>
 
-      <!-- Shown on the final playable circle while it has no Ascent Gate (see renderShell). -->
-      <div id="gate-final" class="gate-block gate-final" hidden>
-        <h2 class="gate-block-title">Final Playable Circle</h2>
-        <p class="gate-final-text">No Ascent Gate after this circle — the next circle is not built yet. Get this circle's Exit Passphrase from the fragment in chat to complete the run.</p>
-      </div>
-
       <!-- Shown once the Final Ascent Gate opens the Aegis Surface exit (state.exit_open). -->
       <div id="gate-victory" class="gate-block gate-victory" hidden>
         <h2 class="gate-block-title">Surface Exit Open</h2>
-        <p class="gate-victory-text">All nine circles of INFERNO are fractured. The containment lattice has fallen — you have breached the Aegis Surface.</p>
+        <p id="gate-victory-text" class="gate-victory-text">All circles of INFERNO are fractured. The containment lattice has fallen — you have breached the Aegis Surface.</p>
       </div>
 
       <details id="manual-override" class="mo" hidden>

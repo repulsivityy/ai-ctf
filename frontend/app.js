@@ -367,13 +367,12 @@ function renderShell(state) {
     $("#gate").dataset.next = "";
   }
 
-  const finalNotice = $("#gate-final");
-  if (finalNotice) {
-    finalNotice.hidden = !(viewCircle === total && !state.exit_open && !gateVisible);
-  }
   const victoryNotice = $("#gate-victory");
   if (victoryNotice) {
     victoryNotice.hidden = !state.exit_open;
+    const gates = Number.isInteger(state.gates_total) ? state.gates_total : total;
+    $("#gate-victory-text").textContent =
+      `All ${gates} circles of INFERNO are fractured. The containment lattice has fallen — you have breached the Aegis Surface.`;
   }
 
   // Vault Console — only on circles whose fragment hoards a vault key

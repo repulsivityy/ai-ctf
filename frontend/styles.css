@@ -179,7 +179,6 @@ button, input, textarea, select { font: inherit; color: inherit; }
   display: block; margin-top: 4px; font-size: 13px; letter-spacing: 0.08em;
   word-break: break-all; user-select: all;
 }
-.gate-final-text { font-size: 11px; line-height: 1.5; color: #b9c0cb; margin-top: 8px; }
 .gate-victory {
   border-color: var(--phos-deep);
   background: linear-gradient(180deg, var(--phos-ghost), var(--panel));
