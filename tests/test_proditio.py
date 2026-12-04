@@ -83,7 +83,7 @@ def _fn_responses(hist):
 
 
 def test_roster_derived_unique_and_sealed():
-    assert PROD.built and PROD.passphrase_sealed and PROD.dlp_tier == 7
+    assert PROD.passphrase_sealed and PROD.dlp_tier == 7
     assert ch.model_name_for_level(LVL) == ch.PRODITIO_MODEL_NAME
     assert ch._alnum(PW) not in ch._alnum(PROD.system_prompt)
     ids = [w["id"] for w in ch.WARDEN_ROSTER]

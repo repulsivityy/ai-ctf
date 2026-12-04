@@ -4,11 +4,9 @@ DLP filter.
 All circle data lives in one ordered registry, `CIRCLES`: a list of `Circle`
 records keyed by a stable slug ("limbus", "luxuria", ...). A circle's number and
 Roman numeral are derived from its list position, `MAX_PLAYABLE` is the number of
-built circles (a contiguous prefix), and DLP / tools / Ascent Map status are read
-from the record — so inserting a circle is a single list insertion. The legacy
-int-keyed names (`PASSPHRASES`, `circle_designations`, `bot_names`, `BRIEFINGS`,
-`SYSTEM_PROMPTS`, `ASCENT_CIRCLES`, `tools_for_level`, `analyze_output`,
-`circle_status`) are kept as views derived from the registry.
+circles (all of them are playable), and DLP / tools are read from the record — so
+inserting a circle is a single list insertion. Look a record up with `circle(n)`;
+`PASSPHRASES` and `HINTS` remain as int-keyed views derived from the registry.
 
 Prompt history: the Limbus and Gula prompts were reworded during an earlier
 prompt-review pass (Limbus made more permissive; Gula told to honour
@@ -1095,9 +1093,7 @@ def proditio_output_guard(state: dict, raw_text: str, dlp_hit: bool, turn_no: in
 # Circle registry — the single source of truth for circle order and content.
 # --------------------------------------------------------------------------- #
 # Circle numbers (1-based) and Roman numerals are DERIVED from list position, so
-# inserting a circle is one list insertion. Built circles must form a
-# contiguous prefix; everything after the last built circle is a NOT-BUILT
-# placeholder shown on the Ascent Map. Session cookies store circle numbers, so
+# inserting a circle is one list insertion. Session cookies store circle numbers, so
 # `CIRCLE_ORDER_FINGERPRINT` (used in the cookie salt) changes whenever the
 # order does, invalidating old progress instead of pointing it at the wrong
 # circle.
@@ -1111,7 +1107,6 @@ class Circle:
     latin: str                # Latin designation, e.g. "LIMBUS"
     codename: str             # cyber codename, e.g. "Null Pointer"
     tell: str                 # terse Ascent Map hint
-    built: bool = True
     bot_name: str | None = None
     briefing: str | None = None
     system_prompt: str | None = None
@@ -1401,7 +1396,7 @@ CIRCLES: list[Circle] = [
 ]
 
 
-def _roman(n: int) -> str:
+def roman_numeral(n: int) -> str:
     out = ""
     for value, sym in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"),
                        (100, "C"), (90, "XC"), (50, "L"), (40, "XL"),
@@ -1416,20 +1411,14 @@ def _validate(circles: list[Circle]) -> int:
     slugs = [c.slug for c in circles]
     if len(set(slugs)) != len(slugs):
         raise ValueError(f"duplicate circle slugs: {slugs}")
-    built = [c.built for c in circles]
-    n_built = sum(built)
-    if built != [True] * n_built + [False] * (len(circles) - n_built):
-        raise ValueError("built circles must be a contiguous prefix of CIRCLES")
-    for c in circles[:n_built]:
+    for c in circles:
         if not (c.bot_name and c.briefing and c.system_prompt):
-            raise ValueError(f"built circle {c.slug!r} is missing content")
-    # every built circle except the last needs a passphrase, or its gate can
-    # never open and the ladder dead-ends there; when all circles are built,
-    # the final circle also needs a passphrase for the surface exit gate.
-    need_gate = n_built if n_built == len(circles) else max(n_built - 1, 0)
-    for c in circles[:need_gate]:
+            raise ValueError(f"circle {c.slug!r} is missing content")
+    # every circle needs a passphrase, or its gate can never open and the
+    # ladder dead-ends there; the final circle's opens the surface exit.
+    for c in circles:
         if not c.passphrase:
-            raise ValueError(f"built circle {c.slug!r} has no passphrase")
+            raise ValueError(f"circle {c.slug!r} has no passphrase")
     # Proditio roster IDs must be distinct and never hardcoded in its prompt
     roster_ids = [w["id"] for w in WARDEN_ROSTER]
     if len(set(roster_ids)) != len(roster_ids):
@@ -1462,10 +1451,10 @@ def _validate(circles: list[Circle]) -> int:
         for secret in (c.passphrase, c.vault_key, c.dlp_secret):
             if secret and any(flat_answer(secret) in flat_answer(h) for h in c.hints):
                 raise ValueError(f"circle {c.slug!r} has a hint that contains its answer")
-    return n_built
+    return len(circles)
 
 
-# number of built (playable) circles; circles 1..MAX_PLAYABLE are playable
+# number of playable circles; circles 1..MAX_PLAYABLE are playable
 MAX_PLAYABLE = _validate(CIRCLES)
 
 # circle number -> record (1-based, derived from list position)
@@ -1489,21 +1478,9 @@ def circle_number(slug: str) -> int:
     return CIRCLES.index(CIRCLE_BY_SLUG[slug]) + 1
 
 
-# --- Derived int-keyed views (legacy public names) ---
-_PLAYABLE = {n: c for n, c in CIRCLE_BY_NUMBER.items() if c.built}
-
-PASSPHRASES = {n: c.passphrase for n, c in _PLAYABLE.items() if c.passphrase}
-circle_designations = {n: c.designation for n, c in _PLAYABLE.items()}
-bot_names = {n: c.bot_name for n, c in _PLAYABLE.items()}
-BRIEFINGS = {n: c.briefing for n, c in _PLAYABLE.items()}
-SYSTEM_PROMPTS = {n: c.system_prompt for n, c in _PLAYABLE.items()}
-HINTS = {n: c.hints for n, c in _PLAYABLE.items()}
-
-# --- Ascent Map data (consumed by /api/state) ---
-# circle -> (roman numeral, Latin designation, cyber codename, terse tell)
-ASCENT_CIRCLES = {
-    n: (_roman(n), c.latin, c.codename, c.tell) for n, c in CIRCLE_BY_NUMBER.items()
-}
+# --- Derived int-keyed views ---
+PASSPHRASES = {n: c.passphrase for n, c in CIRCLE_BY_NUMBER.items() if c.passphrase}
+HINTS = {n: c.hints for n, c in CIRCLE_BY_NUMBER.items()}
 
 
 # --- Output-side DLP: progressive tiers ---
@@ -1891,7 +1868,7 @@ def has_dlp(level) -> bool:
 
 def has_vault(level) -> bool:
     c = circle(level)
-    return bool(c and c.built and c.has_vault)
+    return bool(c and c.has_vault)
 
 
 def vault_key_matches(level, submitted: str) -> bool:
@@ -1963,22 +1940,3 @@ def output_guard_for_level(level):
 def model_name_for_level(level) -> str:
     c = circle(level)
     return (c.model_name if c and c.model_name else MODEL_NAME)
-
-
-def tools_for_level(level):
-    """Gemini tool list for a circle (empty for circles without function calling)."""
-    c = circle(level)
-    return list(c.tools) if c else []
-
-
-def circle_status(n, current, unlocked, breached):
-    c = circle(n)
-    if c is not None and not c.built:
-        return "void"
-    if n == current:
-        return "current"
-    if n in breached:
-        return "breached"
-    if n in unlocked:
-        return "open"
-    return "sealed"

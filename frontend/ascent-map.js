@@ -6,7 +6,6 @@ const TAG = {
   breached: "FRACTURED",
   open: "OPEN",
   sealed: "SEALED",
-  void: "NOT BUILT",
 };
 
 function esc(s) {
@@ -45,8 +44,8 @@ let resizeBound = false;
 export function renderAscentMap(root, {
   strata = [],
   cleared = 0,
-  // playable circles; defaults to the built (non-void) strata
-  total = strata.filter((s) => s.status !== "void").length,
+  // playable circles; defaults to the number of strata
+  total = strata.length,
   // verifiable Ascent Gates; defaults to total for backwards compatibility
   gatesTotal = total,
   exitOpen = false,

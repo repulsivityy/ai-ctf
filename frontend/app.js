@@ -314,10 +314,10 @@ $("#logout-confirm").addEventListener("click", async () => {
 // --------------------------------------------------------------------------- //
 // Sidebar shell
 // --------------------------------------------------------------------------- //
-// Number of playable circles, from /api/state. Fallback: count built strata.
+// Number of playable circles, from /api/state. Fallback: count the circles listed.
 function maxPlayable(state) {
   if (Number.isInteger(state.max_playable)) return state.max_playable;
-  return (state.circles || []).filter((c) => c.status !== "void").length;
+  return (state.circles || []).length;
 }
 
 function renderShell(state) {
@@ -341,7 +341,7 @@ function renderShell(state) {
     console.error("ascent map failed", e);
     const fallback = document.createElement("p");
     fallback.className = "am-fallback";
-    fallback.textContent = "Ascent Map unavailable — use manual override below.";
+    fallback.textContent = "Ascent Map unavailable — use the circle switcher below.";
     $("#ascent-map").replaceChildren(fallback);
   }
 

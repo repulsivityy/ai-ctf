@@ -405,15 +405,10 @@ button, input, textarea, select { font: inherit; color: inherit; }
 #ascent-map .plate--current .reticle { opacity: 1; }
 #ascent-map .plate--current .frac { opacity: 0; }
 
-#ascent-map .plate--sealed .latin, #ascent-map .plate--void .latin { color: #5b626e; }
-#ascent-map .plate--sealed .numeral, #ascent-map .plate--void .numeral { color: #2b313b; }
-#ascent-map .plate--sealed .node, #ascent-map .plate--void .node { border-color: #3b4048; }
+#ascent-map .plate--sealed .latin { color: #5b626e; }
+#ascent-map .plate--sealed .numeral { color: #2b313b; }
+#ascent-map .plate--sealed .node { border-color: #3b4048; }
 #ascent-map .plate--sealed .tag { color: #6a7280; }
-#ascent-map .plate--void { background: repeating-linear-gradient(45deg, transparent 0 6px, rgba(255, 59, 31, 0.05) 6px 12px); border-bottom: 0; }
-#ascent-map .plate--void .latin { color: #7c4a43; }
-#ascent-map .plate--void .codename { color: #5a3a36; }
-#ascent-map .plate--void .tag { color: var(--ember); }
-#ascent-map .plate--void .node { border-color: #5a332d; }
 
 #ascent-map .foot { padding: 10px 2px 0 50px; font-size: 8px; letter-spacing: 0.13em; color: var(--ember); text-transform: uppercase; opacity: 0.55; }
 

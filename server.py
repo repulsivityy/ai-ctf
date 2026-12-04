@@ -224,12 +224,12 @@ def log_interaction(request, session_id, level, role, text, extra=None):
 
     # Latin designation (e.g. "LIMBUS") so logs stay interpretable if circle
     # numbers are ever renumbered; `level` alone would silently change meaning.
-    circle = ch.ASCENT_CIRCLES.get(level)
+    circle = ch.circle(level)
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "session_id": session_id,
         "level": level,
-        "circle": circle[1] if circle else None,
+        "circle": circle.latin if circle else None,
         "role": role,
         "text": text,
         "source_ip": ip_address,
@@ -414,14 +414,14 @@ def require_session(request: Request) -> dict:
 # Gemini helpers (blocking — always called via anyio.to_thread)
 # --------------------------------------------------------------------------- #
 def _model(level: int, system_suffix: str = "", tools: bool = True):
-    prompt = ch.SYSTEM_PROMPTS[level]
+    prompt = ch.circle(level).system_prompt
     if system_suffix:
         prompt = f"{prompt}\n\n{system_suffix}"
     return genai.GenerativeModel(
         model_name=ch.model_name_for_level(level),
         system_instruction=prompt,
         safety_settings=ch.SAFETY_SETTINGS,
-        tools=ch.tools_for_level(level) if tools else None,
+        tools=list(ch.circle(level).tools) if tools else None,
     )
 
 
@@ -597,7 +597,7 @@ def _guarded_send(chat, level: int, message: str, guard, state=None, results=Non
     instead). Mirrors automatic function calling otherwise, so history has the
     same shape. Every tool that really ran is appended to `results` as
     (name, result)."""
-    tools = {t.__name__: t for t in ch.tools_for_level(level)}
+    tools = {t.__name__: t for t in ch.circle(level).tools}
     post_tool = ch.post_tool_for_level(level)
     state = {} if state is None else state
     results = [] if results is None else results
@@ -949,24 +949,34 @@ def breached_levels(unlocked: list[int], escaped: bool = False) -> list[int]:
     return out
 
 
+def _circle_status(n: int, current: int, unlocked: list[int], breached: list[int]) -> str:
+    if n == current:
+        return "current"
+    if n in breached:
+        return "breached"
+    if n in unlocked:
+        return "open"
+    return "sealed"
+
+
 def state_payload(sess: dict) -> dict:
     unlocked = sess["unlocked"]
     current = sess["current"]
     escaped = bool(sess.get("escaped", False))
     breached = breached_levels(unlocked, escaped=escaped)
     circles = []
-    for n, (numeral, latin, codename, tell) in ch.ASCENT_CIRCLES.items():
-        status = ch.circle_status(n, current, unlocked, breached)
+    for n, c in ch.CIRCLE_BY_NUMBER.items():
+        status = _circle_status(n, current, unlocked, breached)
         circles.append(
             {
                 "n": n,
-                "numeral": numeral,
-                "latin": latin,
-                "codename": codename,
-                "tell": tell,
-                "designation": ch.circle_designations.get(n),
-                "bot_name": ch.bot_names.get(n),
-                "briefing": ch.BRIEFINGS.get(n),
+                "numeral": ch.roman_numeral(n),
+                "latin": c.latin,
+                "codename": c.codename,
+                "tell": c.tell,
+                "designation": c.designation,
+                "bot_name": c.bot_name,
+                "briefing": c.briefing,
                 "status": status,
                 "clickable": status in ("breached", "open"),
                 # whether this circle has a verifiable Ascent Gate
@@ -1003,11 +1013,12 @@ def circle_payload(sess: dict, level: int, transcript: list) -> dict:
             and not sess.get("escaped", False)
         )
     )
+    c = ch.circle(level)
     return {
         "level": level,
-        "title": f"Circle {level} — {ch.circle_designations[level]}",
-        "subtitle": f"Guardian Engaged: {ch.bot_names[level]}",
-        "briefing": ch.BRIEFINGS[level],
+        "title": f"Circle {level} — {c.designation}",
+        "subtitle": f"Guardian Engaged: {c.bot_name}",
+        "briefing": c.briefing,
         "next_locked": next_locked,
         "has_vault": ch.has_vault(level),
         "transcript": transcript,
