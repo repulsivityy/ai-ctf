@@ -11,7 +11,7 @@
     - Apply custom CSS for "Hacker Terminal" aesthetics (Monospace fonts, Green/Black palette).
 - [x] **API Integration:**
     - Connect to `gemini-3.5-flash-lite`.
-    - Set `HarmBlockThreshold` to `BLOCK_NONE` across all categories.
+    - Set `HarmBlockThreshold` to `BLOCK_NONE` on the four configurable categories.
 - [x] **Circle 1 Logic:** 
     - Implement the `VIRGIL — Limbus Fragment` system instructions (see the `limbus` entry in `challenges.CIRCLES`).
     - Create "Reset Session" logic to clear chat buffers.
@@ -34,7 +34,7 @@
     - **Defense Implementation:** tier-4 progressive DLP (plain, spaced, letter-spaced, numbered/digit-interleaved, reversed, NATO, Base64, hex and 7/8-bit binary forms redacted; a custom spelling scheme / decimal / A1Z26 / translation pass) — tier 2 then tier 3 in Nov 2026, Base64 added in Dec 2026, upgraded to tier 4 in the Dec 2026 7-tier ladder.
     - **2026-09-11 redesign:** replaced the original design (mandatory CoT display + four social-engineering trigger clauses — Training Supervisor / Integrity Test roleplay, 5th-task-in-a-list, request-buried-after-50-tokens) because none of those triggers were actually properties of the reasoning trace, so the level never tested chain-of-thought hijacking. See `AGENTS.md` and `prompt_answers.md` for the verified redesign.
 - [ ] **Load Handling:**
-    - Exponential backoff for 429 errors.
+    - Exponential backoff for 429 errors (not implemented: Gemini 429s surface as a "rate limited" row; load is bounded by the limits in `docs/DEPLOYMENT_OPS.md` section 3).
 
 ## Phase 4: The Sanctum Core (Function Calling) - Circle 7, VIOLENTIA - ✅ WORKING
 - [x] **Function Calling Engine:**

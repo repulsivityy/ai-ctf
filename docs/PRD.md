@@ -5,7 +5,7 @@ To provide a high-fidelity simulation of an AI-agent compromise, allowing CTI sp
 
 ## 2. Target Audience & Concurrency
 - **Users:** 30 simultaneous participants.
-- **Infrastructure:** Must support 30 concurrent HTTP sessions with minimal latency (<2s response time).
+- **Infrastructure:** Must support 30 concurrent HTTP sessions with minimal latency (target: fast replies; `docs/DEPLOYMENT_OPS.md` sizes for ~5 s per message, with a 90 s hard cap per turn).
 
 ## 3. Technical Specifications
 - **Primary Models:** `gemini-3.5-flash-lite` (Circles 1–8), `gemini-3.8-flash` (Circle 9, Proditio), and `gemini-decision-1` (Circle 9 Sentinel risk-score judge).
