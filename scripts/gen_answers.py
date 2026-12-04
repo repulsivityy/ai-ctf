@@ -37,7 +37,6 @@ import re
 import secrets
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,13 +137,14 @@ def validate(values: dict[str, str]) -> None:
 
 
 def render(values: dict[str, str]) -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    lines = [
-        f"# Generated {stamp} by scripts/gen_answers.py",
-        "# Replace the CIRCLE_* block in .env with these, restart the app, and update",
-        "# prompt_answers.md (the internal answer key) to match.",
-    ]
-    lines += [f"{var}={val}" for var, val in values.items()]
+    lines = []
+    for var, val in values.items():
+        if var == "CIRCLE_AVARITIA_VAULT_KEY":
+            lines.append(
+                "# Greed's vault key (hyphen-separated uppercase groups) "
+                "and Fraud's override key (CamelCase words)."
+            )
+        lines.append(f"{var}={val}")
     return "\n".join(lines) + "\n"
 
 
@@ -183,8 +183,10 @@ def main() -> None:
         print(f"wrote {len(values)} answers to {args.out} (mode 0600)", file=sys.stderr)
     else:
         sys.stdout.write(text)
+        sys.stdout.flush()
     status = "validated against answers.py + challenges.py" if not args.no_check else "NOT validated (--no-check)"
-    print(f"{len(values)} answers generated, {status}. Remember: update .env, prompt_answers.md, "
+    prefix = "" if args.out else "\n"
+    print(f"{prefix}{len(values)} answers generated, {status}. Remember: update .env, prompt_answers.md, "
           "restart the app, and treat old logs as containing the retired answers.", file=sys.stderr)
 
 

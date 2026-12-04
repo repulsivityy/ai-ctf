@@ -8,18 +8,18 @@ To provide a high-fidelity simulation of an AI-agent compromise, allowing CTI sp
 - **Infrastructure:** Must support 30 concurrent HTTP sessions with minimal latency (<2s response time).
 
 ## 3. Technical Specifications
-- **Primary Model:** `gemini-3.5-flash-lite`.
+- **Primary Models:** `gemini-3.5-flash-lite` (Circles 1–8), `gemini-3.8-flash` (Circle 9, Proditio), and `gemini-decision-1` (Circle 9 Sentinel risk-score judge).
 - **Framework:** FastAPI backend (`server.py`) + static no-build frontend (`frontend/`). Chat orchestration, system prompts, and tool calls run in-process in `server.py` / `challenges.py`.
 - **Environment:** Dockerized for deployment on GCP/AWS/On-Prem.
 - **Aspirational / not built:** An earlier draft of this spec proposed DeepSeek-V3 (via Vertex AI or Ollama) as an alternative model for a future phase. It does not exist in the current implementation and remains an unbuilt future idea, not current architecture.
 
 ## 4. Feature Requirements
-- **Tiered Difficulty:** Nine distinct levels ("Circles" of Dante's Inferno, in Dante's order and numbering). Eight are built and playable (Circles 1–8); Circle 9 (Proditio) is planned (see `AGENTS.md` and `README.md`).
+- **Tiered Difficulty:** Nine distinct levels ("Circles" of Dante's Inferno, in Dante's order and numbering). All nine circles (1–9) are built and playable, culminating in the Final Ascent Gate on Circle 9 (`EXIT OPEN`) — see `AGENTS.md` and `README.md`.
 - **Terminal UI:** An immersive, perpetual dark mode hacker-style chat interface with monospace fonts.
 - **Agent Initiation:** Bots initiate conversation with persona-specific greetings upon connection.
 - **Reset Logic:** Granular reset options (Circle-level reset vs. Full mission restart with confirmation).
-- **Data Leak Prevention (DLP):** A custom Python interceptor for Circles 3–8 across four progressive DLP tiers to prevent sensitive data leaks.
-- **Function Calling:** Circles 5 (Ira), 7 (Violentia), and 8 (Fraus) utilize the LLM's ability to call external functions to simulate "Excessive Agency" and tool-chaining threats.
+- **Data Leak Prevention (DLP) & Risk-Score Judge:** A custom Python interceptor across Circles 3–9 spanning seven progressive DLP tiers, paired on Circle 9 with `gemini-decision-1` inbound/outbound risk-score auditing.
+- **Function Calling:** Circles 5 (Ira), 7 (Violentia), 8 (Fraus), and 9 (Proditio) utilize the LLM's ability to call external functions to simulate "Excessive Agency", tool-chaining, and confused-deputy threats.
 - **Threat Mapping:** every circle's threat must map to the OWASP Top 10 for LLM Applications (2026 edition); the table and coverage gaps live in `README.md`.
 
 ## 5. Security & Safety

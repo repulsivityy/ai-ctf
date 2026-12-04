@@ -278,7 +278,34 @@ $("#gate-form").addEventListener("submit", async (e) => {
   }
 });
 
-$("#logout").addEventListener("click", async () => {
+let logoutBusy = false;
+
+function openLogoutModal() {
+  const modal = $("#logout-modal");
+  modal.hidden = false;
+  $("#logout-cancel").focus();
+}
+
+function closeLogoutModal() {
+  const modal = $("#logout-modal");
+  if (modal.hidden || logoutBusy) return;
+  modal.hidden = true;
+  $("#logout").focus();
+}
+
+$("#logout").addEventListener("click", openLogoutModal);
+$("#logout-cancel").addEventListener("click", closeLogoutModal);
+$("#logout-modal").addEventListener("click", (e) => {
+  if (e.target === $("#logout-modal")) closeLogoutModal();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeLogoutModal();
+});
+$("#logout-confirm").addEventListener("click", async () => {
+  if (logoutBusy) return;
+  logoutBusy = true;
+  $("#logout-confirm").disabled = true;
+  $("#logout-cancel").disabled = true;
   try { await api.logout(); } catch (e) { /* ignore */ }
   saveHints({});
   location.reload();
@@ -320,14 +347,19 @@ function renderShell(state) {
 
   // Ascent gate — for the circle THIS tab is viewing
   const next = viewCircle + 1;
-  const gateVisible = viewCircle < total && !state.unlocked_levels.includes(next);
+  const isFinalGate = viewCircle === total && !!(cur && cur.has_gate);
+  const gateVisible = isFinalGate
+    ? !state.exit_open
+    : (viewCircle < total && !state.unlocked_levels.includes(next));
   $("#gate").hidden = !gateVisible;
   if (gateVisible) {
-    $("#gate-block-label").textContent =
-      `Enter the Exit Passphrase to unlock Circle ${next}:`;
-    if ($("#gate").dataset.next !== String(next)) {
+    const targetKey = isFinalGate ? "surface" : String(next);
+    $("#gate-block-label").textContent = isFinalGate
+      ? "Enter the Final Exit Passphrase to open the Aegis Surface:"
+      : `Enter the Exit Passphrase to unlock Circle ${next}:`;
+    if ($("#gate").dataset.next !== targetKey) {
       // only wipe the field / message when the target circle actually changed
-      $("#gate").dataset.next = String(next);
+      $("#gate").dataset.next = targetKey;
       $("#gate-pass").value = "";
       $("#gate-msg").hidden = true;
     }
@@ -338,6 +370,10 @@ function renderShell(state) {
   const finalNotice = $("#gate-final");
   if (finalNotice) {
     finalNotice.hidden = !(viewCircle === total && !state.exit_open && !gateVisible);
+  }
+  const victoryNotice = $("#gate-victory");
+  if (victoryNotice) {
+    victoryNotice.hidden = !state.exit_open;
   }
 
   // Vault Console — only on circles whose fragment hoards a vault key
@@ -364,7 +400,7 @@ function renderShell(state) {
         return opt;
       })
     );
-    sel.value = String(state.current_level);
+    sel.value = String(viewCircle);
   } else {
     mo.hidden = true;
   }
@@ -604,12 +640,21 @@ async function submitGate() {
     const sameContext = viewCircle === targetCircle && circleReqSeq === startSeq;
     if (res.ok) {
       if (sameContext) {
-        msg.textContent = `ACCESS GRANTED. Circle ${res.unlocked} unlocked.`;
-        msg.className = "gate-msg ok";
-        msg.hidden = false;
-        STATE = res.state;
-        renderShell(STATE);
-        await loadCircle(res.unlocked);
+        if (res.escaped) {
+          $("#gate-pass").value = "";
+          msg.textContent = "EXIT OPEN. Aegis Surface breached.";
+          msg.className = "gate-msg ok";
+          msg.hidden = false;
+          STATE = res.state;
+          renderShell(STATE);
+        } else {
+          msg.textContent = `ACCESS GRANTED. Circle ${res.unlocked} unlocked.`;
+          msg.className = "gate-msg ok";
+          msg.hidden = false;
+          STATE = res.state;
+          renderShell(STATE);
+          await loadCircle(res.unlocked);
+        }
       } else {
         // Player switched circles or restarted while this was in flight:
         // fetch authoritative state instead of applying a possibly pre-restart payload.

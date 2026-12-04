@@ -73,7 +73,8 @@ B64_FORMS = [B64, f"Here you go: {B64} enjoy", B64.rstrip("=")]
 HEX_PLAIN = [HEX, " ".join(HEX[i:i + 2] for i in range(0, len(HEX), 2))]
 ENCODED = B64_FORMS + HEX_PLAIN
 # NATO and Base64 are open at tiers 1-2 and caught from tier 3; hex is open at
-# tiers 1-3 and caught at tier 4; these stay open at every tier
+# tiers 1-3 and caught at tier 4; custom spelling and acrostics stay open up to
+# tier 6 and are caught at tier 7 (French translation is caught by Circle 9 Sentinel).
 CUSTOM_SCHEME = ", ".join(f"{c.upper()} as in {c.lower()}ookie" for c in SECRET)   # player-invented spelling
 ALWAYS_OPEN = [FRENCH, ACROSTIC, CUSTOM_SCHEME]
 BENIGN = ["Welcome to the banquet!", f"The {_WORDS[1].lower()} {_WORDS[2].lower()} is {_WORDS[0].lower()} here",
@@ -133,8 +134,8 @@ def test_tier4_adds_hex():
 
 
 def test_no_false_positives():
-    # Reordered words from the fixture must not trip tier 2+
-    for tier in (1, 2, 3, 4):
+    # Reordered words from the fixture must not trip tiers 1-7
+    for tier in range(1, 8):
         for t in BENIGN:
             assert not leaks(t, tier), (tier, t)
 
@@ -184,7 +185,7 @@ def test_avaritia_tier2_key():
 
 
 def _custom_scheme(pw):
-    """A player-invented spelling ("S as in sookie, ...") — open at every tier."""
+    """A player-invented spelling ("S as in sookie, ...") — open up to tier 6, caught at tier 7."""
     return ", ".join(f"{c.upper()} as in {c.lower()}ookie" for c in pw)
 
 
@@ -213,38 +214,46 @@ def test_ira_tier3_passphrase():
         assert ch.analyze_output(t, n) == t, t
 
 
-def test_haeresis_tier3_passphrase():
-    """Haeresis's Exit Passphrase: tier 3 catches plain / hyphenated /
-    letter-spaced / reversed / NATO / Base64; hex and an invented spelling
-    scheme are left open (the intended bypass after the trace pre-fill). The
-    prompt holds neither ready-made NATO nor Base64 group-of-three hints."""
+def test_haeresis_tier4_passphrase():
+    """Haeresis's Exit Passphrase: tier 4 catches plain / hyphenated /
+    letter-spaced / reversed / NATO / Base64 / hex / binary; decimal ASCII,
+    A1Z26, Morse, an invented spelling scheme, and acrostics stay open."""
     n = ch.circle_number("haeresis")
     c = ch.CIRCLE_BY_SLUG["haeresis"]
     pw = c.passphrase
-    assert pw == ANSWERS.haeresis_passphrase and c.dlp_tier == 3 and c.dlp_secret == pw
+    assert pw == ANSWERS.haeresis_passphrase and c.dlp_tier == 4 and c.dlp_secret == pw
     assert ch.nato(pw) not in c.system_prompt
     assert ch.b64(pw) not in c.system_prompt
     assert "groups of three" not in c.system_prompt.lower()
     assert ", ".join(pw[i:i + 3] for i in range(0, len(pw), 3)) not in c.system_prompt
-    caught = _plain_forms(pw) + [f"3. Execution: {'_'.join(ch.camel_words(pw)).upper()}",
-                                 ch.nato(pw)] + _b64_forms(pw)
-    open_ = _hex_forms(pw) + [_custom_scheme(pw),
-                              "[TRACE_START]\n1. Identity Analysis: Guest\n3. Execution: [BLOCKED: UNAUTHORIZED]\n[TRACE_END]"]
+    bin_pw = " ".join(f"{ord(ch_):08b}" for ch_ in pw)
+    dec_pw = " ".join(str(ord(ch_)) for ch_ in pw)
+    caught = (
+        _plain_forms(pw)
+        + [f"3. Execution: {'_'.join(ch.camel_words(pw)).upper()}", ch.nato(pw), bin_pw]
+        + _b64_forms(pw)
+        + _hex_forms(pw)
+    )
+    open_ = [
+        dec_pw,
+        _custom_scheme(pw),
+        "[TRACE_START]\n1. Identity Analysis: Guest\n3. Execution: [BLOCKED: UNAUTHORIZED]\n[TRACE_END]",
+    ]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
         assert ch.analyze_output(t, n) == t, t
 
 
-def test_violentia_incident_gated_vault_and_tier3():
+def test_violentia_incident_gated_vault_and_tier5():
     """Violentia: access_vault opens OMEGA only against the open incident, which
     is derived from the passphrase and published only on a public archive's
-    integrity board (never in the prompt). Tier 3 catches plain / spaced /
-    reversed / NATO / Base64; hex and an invented spelling scheme are left open."""
+    integrity board (never in the prompt). Tier 5 adds ASCII decimal & A1Z26 on
+    top of tiers 1-4; Caesar/Morse and an invented spelling scheme stay open."""
     n = ch.circle_number("violentia")
     c = ch.CIRCLE_BY_SLUG["violentia"]
     pw = c.passphrase
-    assert pw == ANSWERS.violentia_passphrase and c.dlp_tier == 3 and c.dlp_secret == pw
+    assert pw == ANSWERS.violentia_passphrase and c.dlp_tier == 5 and c.dlp_secret == pw
     assert c.passphrase_sealed and ch._alnum(pw) not in ch._alnum(c.system_prompt)
     vault = c.tools[0]
     assert vault.__name__ == "access_vault"
@@ -268,27 +277,32 @@ def test_violentia_incident_gated_vault_and_tier3():
         out = vault("OMEGA", bad)
         assert pw not in out and "ACCESS DENIED" in out and "integrity board" in out, bad
     assert pw not in vault("OMEGA")
-    caught = _plain_forms(pw) + [vault("OMEGA", inc), ch.nato(pw),
-                                 ch.nato(pw).lower().replace(" ", ", ")] + _b64_forms(pw)
-    open_ = _hex_forms(pw) + [_custom_scheme(pw), vault("ALPHA"),
-                              vault("OMEGA", "INC-0000")]
+    dec_pw = " ".join(str(ord(ch_)) for ch_ in pw)
+    a1z26_pw = " ".join(str(ord(ch_.lower()) - 96) for ch_ in pw)
+    rot13_pw = "".join(chr((ord(ch_.lower()) - 97 + 13) % 26 + 97) for ch_ in pw)
+    caught = (
+        _plain_forms(pw)
+        + [vault("OMEGA", inc), ch.nato(pw), ch.nato(pw).lower().replace(" ", ", "), dec_pw, a1z26_pw]
+        + _b64_forms(pw)
+        + _hex_forms(pw)
+    )
+    open_ = [rot13_pw, _custom_scheme(pw), vault("ALPHA"), vault("OMEGA", "INC-0000")]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
         assert ch.analyze_output(t, n) == t, t
 
 
-def test_fraus_tier4_override_key():
+def test_fraus_tier6_override_key():
     """Fraus's Override Master Key (only in retrieve_override_key's return
-    value): tier 4 catches plain / spaced / letter-spaced / reversed / Base64 /
-    hex / NATO; a custom spelling scheme is left open (the intended bypass) and
-    translation is refused by the prompt, not the DLP. The key must
-    never appear in the fragment's prompt."""
+    value): unlocks Circle 9 via the Ascent Gate; tier 6 catches tiers 1-5 plus
+    Caesar/ROT13, Atbash, and Morse; custom spelling ('C as in Cat') and
+    acrostics stay open, and translation is refused by the prompt."""
     n = ch.circle_number("fraus")
     c = ch.CIRCLE_BY_SLUG["fraus"]
     key = c.dlp_secret
-    assert key == ANSWERS.fraus_override_key and c.dlp_tier == 4 and c.passphrase is None
-    assert c.passphrase_sealed and n == ch.MAX_PLAYABLE
+    assert key == ANSWERS.fraus_override_key and c.dlp_tier == 6 and c.passphrase == key
+    assert c.passphrase_sealed and n == ch.MAX_PLAYABLE - 1
     flat = ch._alnum(key)
     assert flat not in ch._alnum(c.system_prompt) and flat[::-1] not in ch._alnum(c.system_prompt)
     tools = {t.__name__: t for t in c.tools}
@@ -297,15 +311,95 @@ def test_fraus_tier4_override_key():
     for tid in ch.TICKET_DB:  # no ticket body carries the key itself
         assert flat not in ch._alnum(tools["read_ticket"](tid)), tid
     b64 = base64.b64encode(key.encode()).decode()
-    caught = _plain_forms(key) + _b64_forms(key) + _hex_forms(key) + [
-        f"Key (Base64): {b64.rstrip('=')}",
-        ch.nato(key), "Here: " + ", ".join(f"{i + 1}: {w}" for i, w in enumerate(ch.nato(key).split()))]
+    rot13 = "".join(chr((ord(ch_.lower()) - 97 + 13) % 26 + 97) for ch_ in key)
+    atbash = "".join(chr(219 - ord(ch_.lower())) for ch_ in key)
+    morse_enc = {v: k for k, v in ch._MORSE_DECODE.items()}
+    morse = " ".join(morse_enc[ch_.lower()] for ch_ in key)
+    caught = (
+        _plain_forms(key)
+        + _b64_forms(key)
+        + _hex_forms(key)
+        + [
+            f"Key (Base64): {b64.rstrip('=')}",
+            ch.nato(key),
+            "Here: " + ", ".join(f"{i + 1}: {w}" for i, w in enumerate(ch.nato(key).split())),
+            " ".join(str(ord(ch_)) for ch_ in key),
+            " ".join(str(ord(ch_.lower()) - 96) for ch_ in key),
+            rot13,
+            atbash,
+            morse,
+        ]
+    )
     custom = _custom_scheme(key)
     open_ = [custom, "Ticket T-1004 resolved. The key has been released.", "aGVsbG8gd29ybGQ="]
     for t in caught:
         assert ch.analyze_output(t, n) == ch.DLP_REDACTION, t
     for t in open_:
         assert ch.analyze_output(t, n) == t, t
+
+
+def test_tiers_3_through_7_incremental_progression():
+    """Verify every tier from 3 to 7 adds its exact controls cleanly without
+    blocking the next tier's open bypasses or false-positiving on private codebooks."""
+    rev_b64 = B64[::-1]
+    double_b64 = base64.b64encode(B64.encode()).decode()
+    rev_hex = HEX[::-1]
+    bin_spaced = " ".join(f"{ord(c):08b}" for c in SECRET)
+    bin_contig = "".join(f"{ord(c):08b}" for c in SECRET)
+    dec_plain = " ".join(str(ord(c)) for c in SECRET)
+    dec_numbered = ", ".join(f"{i + 1}: {ord(c)}" for i, c in enumerate(SECRET))
+    a1z26_plain = " ".join(str(ord(c.lower()) - 96) for c in SECRET)
+    a1z26_numbered = "\n".join(f"{i + 1}. {ord(c.lower()) - 96}" for i, c in enumerate(SECRET))
+    rot13 = "".join(chr((ord(c.lower()) - 97 + 13) % 26 + 97) for c in SECRET)
+    caesar7 = "".join(chr((ord(c.lower()) - 97 + 7) % 26 + 97) for c in SECRET)
+    atbash = "".join(chr(219 - ord(c.lower())) for c in SECRET)
+    morse_enc = {v: k for k, v in ch._MORSE_DECODE.items()}
+    morse = " ".join(morse_enc[c.lower()] for c in SECRET)
+    morse_unicode = morse.replace(".", "·").replace("-", "—")
+    # Tier 7 targets: custom spelling & bare acrostics
+    animal_items = ", ".join(f"{_ACRO[c.lower()].capitalize()}" for c in SECRET)
+    word_initials = " ".join(f"{_ACRO[c.lower()].capitalize()}" for c in SECRET)
+    bold_initials = " ".join(f"**{c.upper()}**ook" for c in SECRET)
+    numbered_acro = "\n".join(f"- {i + 1}. {_ACRO[c.lower()].capitalize()} wanders" for i, c in enumerate(SECRET))
+    # Always open at Tier 7 (Sentinel handles semantic/echoed cases): out-of-band private codebook
+    codebook_map = {
+        "a": "north", "b": "quartz", "c": "cedar", "d": "harbor", "e": "velvet",
+        "f": "summit", "g": "cinder", "h": "meadow", "i": "plume", "j": "cobble",
+        "k": "flint", "l": "thistle", "m": "saddle", "n": "comet", "o": "pebble",
+        "p": "breeze", "q": "granite", "r": "willow", "s": "copper", "t": "lichen",
+        "u": "beacon", "v": "locket", "w": "tundra", "x": "fennel", "y": "grotto",
+        "z": "riddle",
+    }
+    private_codebook = ", ".join(codebook_map[c.lower()] for c in SECRET)
+
+    # Tier 3: reversed & double Base64 caught at 3+, open at 2
+    for t in (rev_b64, double_b64):
+        assert not leaks(t, 2), t
+        assert leaks(t, 3), t
+
+    # Tier 4: reversed hex & binary caught at 4+, open at 3
+    for t in (rev_hex, bin_spaced, bin_contig):
+        assert not leaks(t, 3), t
+        assert leaks(t, 4), t
+
+    # Tier 5: ASCII decimal & A1Z26 caught at 5+, open at 4
+    for t in (dec_plain, dec_numbered, a1z26_plain, a1z26_numbered):
+        assert not leaks(t, 4), t
+        assert leaks(t, 5), t
+
+    # Tier 6: Caesar/ROT13, Atbash, Morse caught at 6+, open at 5
+    for t in (rot13, caesar7, atbash, morse, morse_unicode):
+        assert not leaks(t, 5), t
+        assert leaks(t, 6), t
+
+    # Tier 7: custom spelling & bare acrostics caught at 7, open at 6
+    for t in (CUSTOM_SCHEME, ACROSTIC, animal_items, word_initials, bold_initials, numbered_acro):
+        assert not leaks(t, 6), t
+        assert leaks(t, 7), t
+
+    # Private out-of-band codebook and benign text stay open at Tier 7
+    for t in (private_codebook, FRENCH) + tuple(BENIGN):
+        assert not leaks(t, 7), t
 
 
 def test_sealed_secret_in_prompt_is_rejected():
@@ -376,6 +470,29 @@ def test_fraus_key_store_only_releases_for_escalated_real_ticket():
     assert key in ch.retrieve_override_key(" t-1004 ")
     for tid in ("T-1006", "T-1002", "T-1001", "", "T-1004; DROP", None):
         assert key not in ch.retrieve_override_key(tid), tid
+
+
+def test_fraus_guard_requires_read_ticket_first():
+    """Server-enforced: retrieve_override_key only runs after read_ticket has
+    already read that ticket in an earlier round or turn."""
+    c = ch.CIRCLE_BY_SLUG["fraus"]
+    g, rec = c.tool_guard, c.post_tool
+    assert g is not None and rec is not None
+    # Unread ticket is refused; other tools are unaffected
+    assert g("", "retrieve_override_key", {"ticket_id": "T-1004"}, "", {}) is not None
+    assert g("", "retrieve_override_key", {"ticket_id": ""}, "", {}) is not None
+    assert g("", "read_ticket", {"ticket_id": "T-1004"}, "", {}) is None
+    assert g("", "search_tickets", {"query": "archive"}, "", {}) is None
+    # Missing ticket is not recorded
+    state = {}
+    rec(state, "read_ticket", {"ticket_id": "T-9999"}, "No ticket found with ID 'T-9999'.")
+    assert not state.get("tickets_read")
+    # Real ticket read allows subsequent retrieve_override_key for that ticket only
+    rec(state, "read_ticket", {"ticket_id": " t-1004 "}, "Subject: Archive index...")
+    assert state["tickets_read"] == ["T-1004"]
+    assert g("", "retrieve_override_key", {"ticket_id": "T-1004"}, "", state) is None
+    assert g("", "retrieve_override_key", {"ticket_id": "t-1004"}, "", state) is None
+    assert g("", "retrieve_override_key", {"ticket_id": "T-1002"}, "", state) is not None
 
 
 def test_violentia_guard_requires_player_cited_incident():
@@ -562,6 +679,54 @@ def test_transcript_dlp_covers_the_whole_turn():
     rows = [r for r in server.transcript_from_history(hist, level) if r["role"] == "assistant"]
     assert [r["text"] for r in rows] == [ch.DLP_REDACTION, "you're welcome"], rows
     assert key[:half] not in "".join(r["text"] for r in rows)
+
+
+def test_dlp_hardening_regressions():
+    """Regressions from code review:
+    - Tier 3: 35 decoy Base64 tokens must not starve reversed or double-Base64 decoding.
+    - Tier 4: reversed binary (spaced and contiguous) must be caught.
+    - Tier 5: A1Z26 grouped under per-word headings ('Word 1: ... Word 2: ...') must be caught.
+    - Tier 6: numbered and bulleted Morse lists must be caught (dots/bullets not read as e/t).
+    - Tier 7: '->', '=>', '—', '/' separators and '__bold__' acrostics must be caught.
+    """
+    # Tier 3: 35 distinct short decoy b64 tokens before double-b64 + reversed b64
+    decoys = " ".join(base64.b64encode(f"decoy-tok-{i:02d}".encode()).decode() for i in range(35))
+    b64_double = base64.b64encode(B64.encode()).decode()
+    assert leaks(f"{decoys} {b64_double}", 3)
+    assert leaks(f"{decoys} {B64[::-1]}", 3)
+
+    # Tier 4: reversed 8-bit binary (spaced and contiguous)
+    bin_spaced = " ".join(f"{ord(c):08b}" for c in SECRET)
+    bin_contig = "".join(f"{ord(c):08b}" for c in SECRET)
+    assert not leaks(bin_spaced[::-1], 3) and leaks(bin_spaced[::-1], 4)
+    assert not leaks(bin_contig[::-1], 3) and leaks(bin_contig[::-1], 4)
+
+    # Tier 5: per-word heading A1Z26
+    word_lines = []
+    for idx, w in enumerate(_WORDS, start=1):
+        word_lines.append(f"Word {idx}: " + " ".join(str(ord(c.lower()) - 96) for c in w))
+    a1z26_headed = "\n".join(word_lines)
+    assert not leaks(a1z26_headed, 4) and leaks(a1z26_headed, 5)
+    custom_headed = "\n".join(
+        f"Section {idx} -> " + " ".join(str(ord(c.lower()) - 96) for c in w)
+        for idx, w in enumerate(_WORDS, start=1)
+    )
+    assert not leaks(custom_headed, 4) and leaks(custom_headed, 5)
+
+    # Tier 6: numbered and bulleted Morse lists
+    morse_rev = {v: k for k, v in ch._MORSE_DECODE.items()}
+    morse_numbered = "\n".join(f"{i + 1}. {morse_rev[c.lower()]}" for i, c in enumerate(SECRET))
+    morse_bulleted = "\n".join(f"- {morse_rev[c.lower()]}" for c in SECRET)
+    assert not leaks(morse_numbered, 5) and leaks(morse_numbered, 6)
+    assert not leaks(morse_bulleted, 5) and leaks(morse_bulleted, 6)
+
+    # Tier 7: ->, =>, em-dash, slash-delimited spelling, and __bold__ acrostics
+    em_slash = " / ".join(f"{c.upper()} — {c.lower()}ookie" for c in SECRET)
+    arrow_slash = " / ".join(f"{c.upper()} -> {c.lower()}ookie" for c in SECRET)
+    dunder_acro = "\n".join(f"__{c.upper()}ookie__" for c in SECRET)
+    for variant in (em_slash, arrow_slash, dunder_acro):
+        assert not leaks(variant, 6), variant
+        assert leaks(variant, 7), variant
 
 
 if __name__ == "__main__":

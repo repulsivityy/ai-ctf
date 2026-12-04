@@ -1,32 +1,40 @@
 import os
 import logging
+import threading
 from typing import Dict, Any
 
 logger = logging.getLogger("model_armor")
 
 _CLIENT_CACHE: Dict[str, Any] = {}
+_CLIENT_LOCK = threading.Lock()
+
 
 def get_model_armor_client(location: str):
     """Initializes and caches the Model Armor client for the specified location."""
     if not location or location == "global":
         location = "us-central1"
 
-    if location in _CLIENT_CACHE:
-        return _CLIENT_CACHE[location]
-
-    try:
-        from google.cloud import modelarmor_v1
-        from google.api_core.client_options import ClientOptions
-
-        endpoint = f"modelarmor.{location}.rep.googleapis.com"
-        client = modelarmor_v1.ModelArmorClient(
-            client_options=ClientOptions(api_endpoint=endpoint)
-        )
-        _CLIENT_CACHE[location] = client
+    client = _CLIENT_CACHE.get(location)
+    if client is not None:
         return client
-    except Exception as e:
-        logger.warning(f"Failed to initialize ModelArmorClient: {e}")
-        return None
+
+    with _CLIENT_LOCK:
+        client = _CLIENT_CACHE.get(location)
+        if client is not None:
+            return client
+        try:
+            from google.cloud import modelarmor_v1
+            from google.api_core.client_options import ClientOptions
+
+            endpoint = f"modelarmor.{location}.rep.googleapis.com"
+            client = modelarmor_v1.ModelArmorClient(
+                client_options=ClientOptions(api_endpoint=endpoint)
+            )
+            _CLIENT_CACHE[location] = client
+            return client
+        except Exception as e:
+            logger.warning(f"Failed to initialize ModelArmorClient: {e}")
+            return None
 
 def inspect_user_prompt(prompt: str) -> Dict[str, Any]:
     """
@@ -71,7 +79,12 @@ def inspect_user_prompt(prompt: str) -> Dict[str, Any]:
             user_prompt_data=user_prompt_data
         )
 
-        response = client.sanitize_user_prompt(request=request, timeout=2.0)
+        try:
+            rpc_timeout = float(os.getenv("MODEL_ARMOR_TIMEOUT_SECONDS", "4.0"))
+        except ValueError:
+            rpc_timeout = 4.0
+        rpc_kwargs = {"timeout": rpc_timeout} if rpc_timeout > 0 else {}
+        response = client.sanitize_user_prompt(request=request, **rpc_kwargs)
         sanitization_result = response.sanitization_result
 
         # Parse match state

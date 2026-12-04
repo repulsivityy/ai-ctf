@@ -88,6 +88,12 @@
         <p class="gate-final-text">No Ascent Gate after this circle — the next circle is not built yet. Get this circle's Exit Passphrase from the fragment in chat to complete the run.</p>
       </div>
 
+      <!-- Shown once the Final Ascent Gate opens the Aegis Surface exit (state.exit_open). -->
+      <div id="gate-victory" class="gate-block gate-victory" hidden>
+        <h2 class="gate-block-title">Surface Exit Open</h2>
+        <p class="gate-victory-text">All nine circles of INFERNO are fractured. The containment lattice has fallen — you have breached the Aegis Surface.</p>
+      </div>
+
       <details id="manual-override" class="mo" hidden>
         <summary>⌁ manual override</summary>
         <select id="mo-select"></select>
@@ -106,6 +112,19 @@
       </form>
     </main>
   </section>
+
+  <!-- ============ LOGOUT CONFIRMATION MODAL ============ -->
+  <div id="logout-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="logout-modal-title" aria-describedby="logout-modal-body" hidden>
+    <div class="modal-card">
+      <div class="modal-brand">⚠ SESSION WARNING</div>
+      <h2 id="logout-modal-title" class="modal-title">Disconnect &amp; Reset Progress?</h2>
+      <p id="logout-modal-body" class="modal-body">Logging out will end your current session, reset all unlocked circles back to Circle 1, and clear your chat history. You will need to log in again to start over.</p>
+      <div class="modal-actions">
+        <button id="logout-cancel" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="logout-confirm" class="btn btn-danger" type="button">Log Out &amp; Reset</button>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/app.js"></script>
 </body>

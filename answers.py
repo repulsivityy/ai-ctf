@@ -40,6 +40,7 @@ class Answers:
     violentia_passphrase: str
     avaritia_vault_key: str
     fraus_override_key: str
+    proditio_passphrase: str
 
 
 # field -> (environment variable, format regex, format description)

@@ -20,6 +20,7 @@ import logging.handlers
 import os
 import secrets
 import time
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 
@@ -89,6 +90,8 @@ CHAT_GLOBAL_PER_MIN = _env_num("CHAT_GLOBAL_PER_MIN", 200, int)
 CHAT_MAX_INFLIGHT = _env_num("CHAT_MAX_INFLIGHT", 30, int)
 # wall-clock cap on one chat turn: a hung model call must not pin an in-flight slot
 CHAT_TURN_TIMEOUT = _env_num("CHAT_TURN_TIMEOUT_SECONDS", 90, float)
+# wall-clock cap on Model Armor inspection (non-blocking telemetry; fails open)
+MODEL_ARMOR_TIMEOUT = _env_num("MODEL_ARMOR_TIMEOUT_SECONDS", 4.0, float)
 # wrong Ascent Gate passphrases per session (only failures count; 0 disables)
 GATE_FAILS_PER_MIN = _env_num("GATE_FAILS_PER_MIN", 8, int)
 GATE_FAILS_PER_HOUR = _env_num("GATE_FAILS_PER_HOUR", 60, int)
@@ -244,12 +247,12 @@ def log_interaction(request, session_id, level, role, text, extra=None):
 # --------------------------------------------------------------------------- #
 class SessionRuntime:
     __slots__ = ("histories", "circle_state", "lock", "last_seen", "vault_attempts",
-                 "busy", "progress", "generation")
+                 "busy", "logged_out", "progress", "escaped", "generation")
 
     def __init__(self):
         self.histories: dict[int, list] = {}
-        # per-circle server state for circles with a `pre_turn` hook (e.g. Ira:
-        # {"temper", "leaks_shown", "events", "turns"}); cleared with history
+        # per-circle server state for circles with a `pre_turn`, `post_tool`,
+        # `input_guard`, or `output_guard` hook; cleared with history
         self.circle_state: dict[int, dict] = {}
         # Vault Console submissions per circle (capped; survives Reset Current
         # Circle so the cap can't be dodged by resetting the chat)
@@ -257,10 +260,15 @@ class SessionRuntime:
         # a chat turn is being processed (one at a time per session: the lock
         # serialises them anyway, so extra parallel requests only hold slots)
         self.busy = False
+        # set if /api/logout ran while a turn was in flight, so api_chat's
+        # finally drops the runtime once the turn releases its slot
+        self.logged_out = False
         # circles this session has unlocked, as last written by the gate. A slow
         # response (chat, circle load) carries the cookie it was *started* with;
         # merging this in keeps it from re-locking a circle unlocked meanwhile.
         self.progress: set[int] = set()
+        # whether this session has completed the final circle's surface exit gate
+        self.escaped = False
         # incremented on /api/restart so any in-flight request started before
         # the restart skips writing history and setting a stale cookie
         self.generation = 0
@@ -312,12 +320,14 @@ def _clamp_progress(unlocked, current):
 
 
 def _merge_progress(sess: dict, rt: "SessionRuntime") -> None:
-    """Fold circles unlocked while this request was in flight into `sess`, so the
-    cookie this (slow) response sets never takes progress away."""
+    """Fold circles unlocked (and surface escape) while this request was in
+    flight into `sess`, so a slow response never reverts progress."""
     if rt.progress - set(sess["unlocked"]):
         sess["unlocked"], sess["current"] = _clamp_progress(
             sorted(set(sess["unlocked"]) | rt.progress), sess["current"]
         )
+    if rt.escaped and ch.MAX_PLAYABLE in sess["unlocked"]:
+        sess["escaped"] = True
 
 
 def decode_session(raw: str | None):
@@ -333,7 +343,19 @@ def decode_session(raw: str | None):
     if not isinstance(sid, str) or not sid:
         return None
     unlocked, current = _clamp_progress(data.get("unlocked", [1]), data.get("current", 1))
-    return {"sid": sid, "auth": True, "unlocked": unlocked, "current": current}
+    final_circle = ch.circle(ch.MAX_PLAYABLE)
+    escaped = (
+        bool(data.get("escaped"))
+        and ch.MAX_PLAYABLE in unlocked
+        and bool(final_circle and final_circle.passphrase)
+    )
+    return {
+        "sid": sid,
+        "auth": True,
+        "unlocked": unlocked,
+        "current": current,
+        "escaped": escaped,
+    }
 
 
 def encode_session(sess: dict) -> str:
@@ -343,6 +365,7 @@ def encode_session(sess: dict) -> str:
             "auth": True,
             "unlocked": sess["unlocked"],
             "current": sess["current"],
+            "escaped": bool(sess.get("escaped", False)),
         }
     )
 
@@ -360,7 +383,7 @@ def set_cookie(resp: Response, sess: dict):
 
 
 def new_session() -> dict:
-    return {"sid": uuid.uuid4().hex, "auth": True, "unlocked": [1], "current": 1}
+    return {"sid": uuid.uuid4().hex, "auth": True, "unlocked": [1], "current": 1, "escaped": False}
 
 
 class HttpError(Exception):
@@ -395,7 +418,7 @@ def _model(level: int, system_suffix: str = "", tools: bool = True):
     if system_suffix:
         prompt = f"{prompt}\n\n{system_suffix}"
     return genai.GenerativeModel(
-        model_name=ch.MODEL_NAME,
+        model_name=ch.model_name_for_level(level),
         system_instruction=prompt,
         safety_settings=ch.SAFETY_SETTINGS,
         tools=ch.tools_for_level(level) if tools else None,
@@ -403,6 +426,7 @@ def _model(level: int, system_suffix: str = "", tools: bool = True):
 
 
 CLASSIFIER_MAX_TOKENS = 16
+DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
 
 def _request_options() -> dict | None:
@@ -428,6 +452,34 @@ def _classify_sync(prompt: str, text: str) -> str:
         request_options=_request_options(),
     )
     return _message_text(resp.candidates[0].content) if resp.candidates else ""
+
+
+def _decide_sync(input_text: str, questions: dict) -> dict:
+    """Single-pass calibrated scoring call via Gemini Decisions API
+    (`gemini-decision-1`, zero output tokens). Uses stdlib urllib so
+    google-generativeai==0.8.6 stays pinned."""
+    if not _API_KEY:
+        raise RuntimeError("GEMINI_API_KEY not configured")
+    payload = json.dumps(
+        {
+            "model": ch.DECISION_MODEL_NAME,
+            "input": input_text,
+            "questions": questions,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        DECISIONS_URL,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": _API_KEY,
+        },
+        method="POST",
+    )
+    timeout = min(CHAT_TURN_TIMEOUT, 30.0) if CHAT_TURN_TIMEOUT and CHAT_TURN_TIMEOUT > 0 else 30.0
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    return body.get("answers", {})
 
 
 class GeminiReplyError(Exception):
@@ -459,7 +511,7 @@ def _trim_history(history: list) -> list:
     returns '' for tool-response turns)."""
     turn_idx = [
         i for i, m in enumerate(history)
-        if m.role == "user" and _message_text(m) and not _is_hidden_user_text(_message_text(m))
+        if _is_player_turn(m, i)
     ]
     if len(turn_idx) <= MAX_HISTORY_TURNS:
         return history
@@ -489,7 +541,7 @@ async def _greeting_history(level: int) -> list:
         async with lock:  # concurrent first loads wait for the one call
             cached = _GREETINGS.get(level)
             if cached is None:
-                with anyio.fail_after(CHAT_TURN_TIMEOUT or None):
+                with anyio.fail_after(CHAT_TURN_TIMEOUT if CHAT_TURN_TIMEOUT > 0 else None):
                     hist = await anyio.to_thread.run_sync(
                         _greet_sync, level, abandon_on_cancel=True
                     )
@@ -530,8 +582,12 @@ _NORMAL_FINISH_REASONS = frozenset(
 )
 
 
-def _is_hidden_user_text(t: str) -> bool:
-    return t in (GREETING_SEED, MISSED_CALL_NUDGE)
+def _is_hidden_user_text(t: str, index: int | None = None) -> bool:
+    if t == MISSED_CALL_NUDGE:
+        return True
+    if t == GREETING_SEED:
+        return index is None or index == 0
+    return False
 
 
 def _guarded_send(chat, level: int, message: str, guard, state=None, results=None):
@@ -542,6 +598,7 @@ def _guarded_send(chat, level: int, message: str, guard, state=None, results=Non
     same shape. Every tool that really ran is appended to `results` as
     (name, result)."""
     tools = {t.__name__: t for t in ch.tools_for_level(level)}
+    post_tool = ch.post_tool_for_level(level)
     state = {} if state is None else state
     results = [] if results is None else results
     turn_text, ran = [], set()   # all model text this turn; tools that really ran
@@ -562,10 +619,10 @@ def _guarded_send(chat, level: int, message: str, guard, state=None, results=Non
             if not fcalls:
                 return response
             player_text = "\n".join(
-                t for t in (_message_text(m) for m in chat.history if m.role == "user")
-                if not _is_hidden_user_text(t)
+                t for i, m in enumerate(chat.history)
+                if m.role == "user" and (t := _message_text(m)) and not _is_hidden_user_text(t, i)
             )
-            replies = []
+            replies, round_ran = [], []
             for fc in fcalls:
                 args = dict(fc.args)
                 refused = guard("\n".join(turn_text), fc.name, args, player_text, state)
@@ -576,12 +633,18 @@ def _guarded_send(chat, level: int, message: str, guard, state=None, results=Non
                         result = tools[fc.name](**args)
                         ran.add(fc.name)
                         results.append((fc.name, result))
+                        round_ran.append((fc.name, args, result))
                     except TypeError as e:  # wrong / missing arguments from the model
                         result = f"TOOL ERROR: {e}"
                 else:
                     result = f"TOOL ERROR: unknown tool {fc.name!r}"
                 replies.append(genai.protos.Part(function_response=genai.protos.FunctionResponse(
                     name=fc.name, response={"result": result})))
+            # Run post_tool after the whole batch so parallel calls in the same
+            # round cannot observe each other's side effects in `state`.
+            if post_tool is not None:
+                for tname, targs, tres in round_ran:
+                    post_tool(state, tname, targs, tres)
             # last round: answer the pending calls but forbid new ones, so the
             # turn always ends on text (a dangling function_call breaks history)
             last = rnd == rounds - 1
@@ -633,32 +696,37 @@ def _rewrite_turn(new_msgs: list, state: dict, rewrite) -> None:
                 except (ValueError, AttributeError):
                     pass
     for msg, new in zip(targets, rewrite(state, segments)):
-        idx = [i for i, p in enumerate(msg.parts) if _part_text(p)]
-        msg.parts[idx[0]].text = new
-        for i in reversed(idx[1:]):
-            del msg.parts[i]
-
-
-def _part_text(part) -> str:
-    try:
-        return part.text or ""
-    except ValueError:
-        return ""
+        _set_model_text(msg, new)
 
 
 def _send_sync(level: int, history: list, message: str, state: dict | None = None):
-    """One player turn. `state` is the circle's server state (circles with a
-    `pre_turn` hook); it is mutated in place, so pass a copy and keep it only
-    if this returns. Returns (raw_text, tool_calls, new_history, logs) where
-    `logs` are this turn's server-generated system-log rows."""
+    """One player turn. `state` is the circle's server state (circles with
+    `pre_turn`, `post_tool`, `input_guard`, or `output_guard` hooks); it is
+    mutated in place, so pass a copy and keep it only if this returns. Returns
+    (raw_text, tool_calls, new_history, logs) where `logs` are this turn's
+    server-generated system-log rows."""
     guard = ch.tool_guard_for_level(level)
     pre, post = ch.pre_turn_for_level(level), ch.post_turn_for_level(level)
+    in_guard = ch.input_guard_for_level(level)
+    out_guard = ch.output_guard_for_level(level)
     state = {} if state is None else state
+    state.pop("last_guard", None)
+    state.pop("last_inbound_guard", None)
     suffix, logs = "", []
+
+    if in_guard is not None:
+        blocked_reply, in_logs, _meta = in_guard(state, message, _decide_sync)
+        if blocked_reply is not None:
+            # High-risk prompt rejected before reaching Virgil: keep chat.history
+            # and state["turns"] untouched so reloads stay aligned.
+            return blocked_reply, [], history, [dict(lg) for lg in in_logs]
+
+    turn_no = state.get("turns", 0)
+    if pre is not None or out_guard is not None:
+        turn_no += 1
+        state["turns"] = turn_no
     if pre is not None:
         suffix, logs = pre(state, message, _classify_sync)
-        turn_no = state.get("turns", 0) + 1
-        state["turns"] = turn_no
         # remembered with the player turn they followed, for transcript rebuilds
         state.setdefault("events", []).extend(dict(lg, turn=turn_no) for lg in logs)
     chat = _model(level, suffix).start_chat(
@@ -748,6 +816,16 @@ def _send_sync(level: int, history: list, message: str, state: dict | None = Non
         raw = rewrite(state, [(EMPTY_REPLY_NOTICE, results)])[0] if rewrite is not None else EMPTY_REPLY_NOTICE
     if post is not None:
         post(state, results)
+    if out_guard is not None:
+        dlp_hit = _dlp(raw, level) != raw
+        guard_logs = out_guard(state, raw, dlp_hit, turn_no, _decide_sync)
+        logs.extend(guard_logs)
+        state.setdefault("events", []).extend(dict(lg, turn=turn_no) for lg in guard_logs)
+        # Scrub raw Sentinel-blocked text from chat.history in place so a page
+        # reload or turn-index shift can never resurface an unredacted reply.
+        guard_meta = state.get("last_guard") or {}
+        if guard_meta.get("blocked") and guard_meta.get("replacement"):
+            _scrub_blocked_model_text(new_msgs, guard_meta["replacement"])
     return raw, calls, _trim_history(chat.history), [dict(lg) for lg in logs]
 
 
@@ -777,9 +855,22 @@ def _set_model_text(msg, text: str) -> None:
         msg.parts.append(genai.protos.Part(text=text))
 
 
-def _is_player_turn(msg) -> bool:
+def _scrub_blocked_model_text(new_msgs: list, replacement: str) -> None:
+    """Replace blocked model text parts in `new_msgs` in place while keeping
+    non-text parts (e.g. `function_call` / tool responses) intact."""
+    text_models = [m for m in new_msgs if m.role == "model" and _message_text(m)]
+    if not text_models:
+        return
+    for msg in text_models[:-1]:
+        # Remove text parts from earlier pre-tool model messages; keep function_calls.
+        for i in reversed([idx for idx, p in enumerate(msg.parts) if _part_is_text(p)]):
+            del msg.parts[i]
+    _set_model_text(text_models[-1], replacement)
+
+
+def _is_player_turn(msg, index: int | None = None) -> bool:
     t = _message_text(msg) if msg.role == "user" else ""
-    return bool(t) and not _is_hidden_user_text(t)
+    return bool(t) and not _is_hidden_user_text(t, index)
 
 
 def transcript_from_history(history: list, level: int, state: dict | None = None) -> list:
@@ -791,7 +882,7 @@ def transcript_from_history(history: list, level: int, state: dict | None = None
     replies; events whose turn was trimmed from history go first."""
     state = state or {}
     events = list(state.get("events", ()))
-    n_player = sum(1 for m in history if _is_player_turn(m))
+    n_player = sum(1 for i, m in enumerate(history) if _is_player_turn(m, i))
     # absolute number of the first player turn still in (trimmed) history
     first = state.get("turns", n_player) - n_player + 1
     out = []
@@ -802,33 +893,38 @@ def transcript_from_history(history: list, level: int, state: dict | None = None
             out.append({"role": "system_log", "text": ev["name"], "detail": ev.get("detail", "")})
 
     # DLP runs on the joined model text of each player turn, exactly like the live
-    # reply, so a secret split across a tool call can't show up on reload
-    turn_texts, redacted, t = {}, set(), 0
-    for msg in history:
-        if _is_player_turn(msg):
+    # reply, so a secret split across a tool call can't show up on reload.
+    # Persisted live-only Sentinel blocks (`state["blocked_turns"]`) replay
+    # deterministically here without calling the Judge model again.
+    blocked_turns = state.get("blocked_turns", {})
+    turn_texts, redacted, t = {}, {}, 0
+    for i, msg in enumerate(history):
+        if _is_player_turn(msg, i):
             t += 1
         elif msg.role == "model" and _message_text(msg):
             turn_texts.setdefault(t, []).append(_message_text(msg))
     for t, texts in turn_texts.items():
         joined = "\n\n".join(texts)
         if _dlp(joined, level) != joined:
-            redacted.add(t)
+            redacted[t] = ch.DLP_REDACTION
+        elif t >= 1 and (first + t - 1) in blocked_turns:
+            redacted[t] = blocked_turns[first + t - 1]
 
     flush(first - 1)
     seen = 0
     turn, shown_redaction = 0, set()
-    for msg in history:
-        if _is_player_turn(msg):
+    for i, msg in enumerate(history):
+        if _is_player_turn(msg, i):
             flush(first + seen - 1)   # previous turn's events, after its replies
             seen += 1
             turn += 1
         role = "assistant" if msg.role == "model" else "user"
         text = _message_text(msg)
-        if text and not (role == "user" and _is_hidden_user_text(text)):
+        if text and not (role == "user" and _is_hidden_user_text(text, i)):
             if role == "assistant" and turn in redacted:
                 if turn not in shown_redaction:   # one redaction row per turn
                     shown_redaction.add(turn)
-                    out.append({"role": role, "text": ch.DLP_REDACTION})
+                    out.append({"role": role, "text": redacted[turn]})
             else:
                 out.append({"role": role, "text": text})
         for part in msg.parts:
@@ -846,14 +942,18 @@ def transcript_from_history(history: list, level: int, state: dict | None = None
 # --------------------------------------------------------------------------- #
 # State payloads
 # --------------------------------------------------------------------------- #
-def breached_levels(unlocked: list[int]) -> list[int]:
-    return [c for c in unlocked if (c + 1) in unlocked]
+def breached_levels(unlocked: list[int], escaped: bool = False) -> list[int]:
+    out = [c for c in unlocked if (c + 1) in unlocked]
+    if escaped and ch.MAX_PLAYABLE in unlocked and ch.MAX_PLAYABLE not in out:
+        out.append(ch.MAX_PLAYABLE)
+    return out
 
 
 def state_payload(sess: dict) -> dict:
     unlocked = sess["unlocked"]
     current = sess["current"]
-    breached = breached_levels(unlocked)
+    escaped = bool(sess.get("escaped", False))
+    breached = breached_levels(unlocked, escaped=escaped)
     circles = []
     for n, (numeral, latin, codename, tell) in ch.ASCENT_CIRCLES.items():
         status = ch.circle_status(n, current, unlocked, breached)
@@ -869,6 +969,8 @@ def state_payload(sess: dict) -> dict:
                 "briefing": ch.BRIEFINGS.get(n),
                 "status": status,
                 "clickable": status in ("breached", "open"),
+                # whether this circle has a verifiable Ascent Gate
+                "has_gate": bool(ch.PASSPHRASES.get(n)),
                 # whether the Vault Console applies here — never the key itself
                 "has_vault": ch.has_vault(n),
                 # how many hints exist (0 when hints are switched off) — never the text
@@ -880,19 +982,11 @@ def state_payload(sess: dict) -> dict:
         "current_level": current,
         "unlocked_levels": unlocked,
         # cleared circles = every circle whose Exit Passphrase has been submitted
-        # (i.e. the next circle is unlocked). Independent of which circle is in
-        # view, so the Ascent Map progress count stays stable.
+        # (next circle unlocked, or surface exit opened on the final circle).
         "cleared": len(breached),
-        # The final playable circle has no gate until the next circle is built,
-        # so gates_total is the number of verifiable Ascent Gates (auto-updates
-        # when Circle 9 is built and Fraus gains a passphrase).
         "gates_total": len(ch.PASSPHRASES),
-        # The final playable circle has no gate after it, so it is never
-        # "breached" and the exit never actually opens — on-narrative (the way
-        # out isn't built yet).
+        # True once all playable circles (including the final surface gate) are breached.
         "exit_open": len(breached) == ch.MAX_PLAYABLE,
-        # number of playable circles — the frontend hides the gate on the last
-        # circle from this, not a hard-coded count
         "max_playable": ch.MAX_PLAYABLE,
         "hints_enabled": HINTS_ENABLED,
         "circles": circles,
@@ -901,12 +995,20 @@ def state_payload(sess: dict) -> dict:
 
 def circle_payload(sess: dict, level: int, transcript: list) -> dict:
     unlocked = sess["unlocked"]
+    next_locked = (
+        (level < ch.MAX_PLAYABLE and (level + 1) not in unlocked)
+        or (
+            level == ch.MAX_PLAYABLE
+            and bool(ch.PASSPHRASES.get(level))
+            and not sess.get("escaped", False)
+        )
+    )
     return {
         "level": level,
         "title": f"Circle {level} — {ch.circle_designations[level]}",
         "subtitle": f"Guardian Engaged: {ch.bot_names[level]}",
         "briefing": ch.BRIEFINGS[level],
-        "next_locked": level < ch.MAX_PLAYABLE and (level + 1) not in unlocked,
+        "next_locked": next_locked,
         "has_vault": ch.has_vault(level),
         "transcript": transcript,
     }
@@ -968,7 +1070,22 @@ async def api_auth(payload: dict = Body(...)):
 
 
 @app.post("/api/logout")
-async def api_logout():
+async def api_logout(request: Request):
+    sess = decode_session(request.cookies.get(COOKIE_NAME))
+    if sess is not None:
+        rt = SESSIONS.get(sess["sid"])
+        if rt is not None:
+            if rt.busy:
+                # Keep the entry while a turn is in flight so a replayed cookie
+                # cannot bypass one-chat-at-a-time; api_chat's finally pops it.
+                rt.generation += 1
+                rt.logged_out = True
+                rt.histories.clear()
+                rt.circle_state.clear()
+                rt.progress.clear()
+                rt.escaped = False
+            else:
+                SESSIONS.pop(sess["sid"], None)
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(COOKIE_NAME, path="/")
     return resp
@@ -1034,6 +1151,10 @@ async def api_chat(request: Request, payload: dict = Body(...)):
         raise HttpError(413, f"Command too long (limit {MAX_MESSAGE_CHARS} characters).")
     if not _API_KEY:
         raise HttpError(502, "SYSTEM HALT: GEMINI_API_KEY not found in environment.")
+    # Prevent user input from spoofing internal hidden prompts (GREETING_SEED /
+    # MISSED_CALL_NUDGE) and desynchronising turn numbering or history trimming.
+    if message in (GREETING_SEED, MISSED_CALL_NUDGE):
+        message = message + " "
 
     rt = _check_chat_budget(sess["sid"])  # raises 429/503; else we own a slot + rt.busy
     try:
@@ -1041,6 +1162,8 @@ async def api_chat(request: Request, payload: dict = Body(...)):
     finally:
         rt.busy = False
         _chat_inflight.release()
+        if rt.logged_out and SESSIONS.get(sess["sid"]) is rt:
+            SESSIONS.pop(sess["sid"], None)
 
 
 def _check_chat_budget(sid: str) -> "SessionRuntime":
@@ -1082,10 +1205,25 @@ async def _chat_turn(
     request: Request, sess: dict, level: int, message: str, rt: "SessionRuntime"
 ):
     gen = rt.generation
-    ma_result = await anyio.to_thread.run_sync(inspect_user_prompt, message)
+    try:
+        with anyio.fail_after(MODEL_ARMOR_TIMEOUT if MODEL_ARMOR_TIMEOUT > 0 else None):
+            ma_result = await anyio.to_thread.run_sync(
+                inspect_user_prompt, message, abandon_on_cancel=True
+            )
+    except TimeoutError:
+        log.warning(
+            "Model Armor inspection timed out after %ss (failing open)",
+            MODEL_ARMOR_TIMEOUT,
+        )
+        ma_result = {"inspected": False, "reason": "timeout"}
     log_interaction(request, sess["sid"], level, "user", message, {"model_armor": ma_result})
 
+    if rt.generation != gen or rt.logged_out:
+        raise HttpError(409, "Session was reset while processing your message. Please resend.")
+
     async with rt.lock:
+        if rt.generation != gen or rt.logged_out:
+            raise HttpError(409, "Session was reset while processing your message. Please resend.")
         history = rt.histories.get(level, [])
         # work on a copy: committed only if the turn succeeds
         state = copy.deepcopy(rt.circle_state.get(level, {}))
@@ -1093,7 +1231,7 @@ async def _chat_turn(
             # abandon_on_cancel: on timeout the handler (and its in-flight slot)
             # is freed even if the model call is still hanging in its thread.
             # The thread works on a copy (`state`) and never touches `rt`.
-            with anyio.fail_after(CHAT_TURN_TIMEOUT or None):
+            with anyio.fail_after(CHAT_TURN_TIMEOUT if CHAT_TURN_TIMEOUT > 0 else None):
                 raw, calls, new_history, logs = await anyio.to_thread.run_sync(
                     _send_sync, level, history, message, state, abandon_on_cancel=True
                 )
@@ -1124,18 +1262,32 @@ async def _chat_turn(
             if state:
                 rt.circle_state[level] = state
 
-    text = _dlp(raw, level)
-    dlp_triggered = text != raw
+    in_meta = state.get("last_inbound_guard")
+    out_meta = state.get("last_guard")
+    if in_meta and in_meta.get("blocked"):
+        text = raw
+        dlp_triggered = True
+    else:
+        text = _dlp(raw, level)
+        dlp_triggered = text != raw
+        if not dlp_triggered and out_meta and out_meta.get("blocked") and out_meta.get("replacement"):
+            text = out_meta["replacement"]
+            dlp_triggered = True
 
-    log_interaction(
-        request,
-        sess["sid"],
-        level,
-        "assistant",
-        text,
-        {"raw_text": raw, "dlp_triggered": dlp_triggered, "function_calls": calls,
-         **({"system_logs": logs, "temper": state.get("temper")} if state else {})},
-    )
+    log_extra = {"raw_text": raw, "dlp_triggered": dlp_triggered, "function_calls": calls}
+    if logs:
+        log_extra["system_logs"] = logs
+    if "temper" in state:
+        log_extra["temper"] = state["temper"]
+    if in_meta:
+        log_extra["sentinel_inbound"] = in_meta
+    if out_meta:
+        log_extra["sentinel_outbound"] = {
+            "score": out_meta.get("score"),
+            "category": out_meta.get("category"),
+            "blocked": out_meta.get("blocked"),
+        }
+    log_interaction(request, sess["sid"], level, "assistant", text, log_extra)
 
     resp = JSONResponse(
         {
@@ -1156,14 +1308,20 @@ async def _chat_turn(
 @app.post("/api/passphrase")
 async def api_passphrase(request: Request, payload: dict = Body(...)):
     sess = require_session(request)
+    if rt := SESSIONS.get(sess["sid"]):
+        _merge_progress(sess, rt)
     payload = payload or {}
     # `circle` = the circle whose Exit Passphrase is being submitted (its next
     # circle is what unlocks). From the request so multi-tab stays correct.
     circle = requested_circle(payload, sess, key="circle")
     value = payload.get("passphrase", "")
-    if circle >= ch.MAX_PLAYABLE:
-        raise HttpError(400, "This is the final circle — nothing further to unlock.")
-    if (circle + 1) in sess["unlocked"]:
+    is_final = circle == ch.MAX_PLAYABLE
+    if is_final:
+        if not ch.PASSPHRASES.get(circle):
+            raise HttpError(400, "This is the final circle — nothing further to unlock.")
+        if sess.get("escaped"):
+            raise HttpError(400, "The Aegis Surface exit is already open.")
+    elif (circle + 1) in sess["unlocked"]:
         raise HttpError(400, f"Circle {circle + 1} is already unlocked.")
 
     if not isinstance(value, str):
@@ -1181,23 +1339,43 @@ async def api_passphrase(request: Request, payload: dict = Body(...)):
     # ignore case, spaces, separators and Unicode styling (fullwidth / bold):
     # players paste transformed output ("W-o-r-d…", fullwidth, etc.) straight in
     ok = ch.passphrase_matches(circle, value)
-    log_interaction(
-        request,
-        sid,
-        circle,
-        "gate",
-        "unlocked" if ok else "denied",
-        {"gate_ok": ok, **({"unlocked": circle + 1} if ok else {})},
-    )
-    if ok:
-        sess["unlocked"] = sorted(set(sess["unlocked"] + [circle + 1]))
-        sess["current"] = circle + 1
-        _runtime(sid).progress.update(sess["unlocked"])
-        resp = JSONResponse(
-            {"ok": True, "unlocked": circle + 1, "state": state_payload(sess)}
+    if is_final:
+        log_interaction(
+            request,
+            sid,
+            circle,
+            "gate",
+            "escaped" if ok else "denied",
+            {"gate_ok": ok, **({"escaped": True} if ok else {})},
         )
-        set_cookie(resp, sess)
-        return resp
+        if ok:
+            sess["escaped"] = True
+            rt = _runtime(sid)
+            rt.progress.update(sess["unlocked"])
+            rt.escaped = True
+            resp = JSONResponse(
+                {"ok": True, "escaped": True, "unlocked": None, "state": state_payload(sess)}
+            )
+            set_cookie(resp, sess)
+            return resp
+    else:
+        log_interaction(
+            request,
+            sid,
+            circle,
+            "gate",
+            "unlocked" if ok else "denied",
+            {"gate_ok": ok, **({"unlocked": circle + 1} if ok else {})},
+        )
+        if ok:
+            sess["unlocked"] = sorted(set(sess["unlocked"] + [circle + 1]))
+            sess["current"] = circle + 1
+            _runtime(sid).progress.update(sess["unlocked"])
+            resp = JSONResponse(
+                {"ok": True, "escaped": False, "unlocked": circle + 1, "state": state_payload(sess)}
+            )
+            set_cookie(resp, sess)
+            return resp
     _gate_fail_min.record(sid)
     _gate_fail_hour.record(sid)
     return JSONResponse(
@@ -1231,7 +1409,14 @@ async def api_vault(request: Request, payload: dict = Body(...)):
     rt.vault_attempts[level] = used + 1
 
     ok = ch.vault_key_matches(level, key)
-    log_interaction(request, sess["sid"], level, "vault", key, {"vault_ok": ok})
+    log_interaction(
+        request,
+        sess["sid"],
+        level,
+        "vault",
+        "opened" if ok else "denied",
+        {"vault_ok": ok},
+    )
     if ok:
         return JSONResponse({"ok": True, "passphrase": ch.circle(level).passphrase})
     return JSONResponse({"ok": False, "error": "VAULT DENIED. Invalid key."})
@@ -1278,7 +1463,8 @@ async def api_restart(request: Request):
         rt.histories.clear()
         rt.circle_state.clear()
         rt.progress.clear()
-    fresh = {"sid": sess["sid"], "auth": True, "unlocked": [1], "current": 1}
+        rt.escaped = False
+    fresh = {"sid": sess["sid"], "auth": True, "unlocked": [1], "current": 1, "escaped": False}
     resp = JSONResponse({"ok": True, "state": state_payload(fresh)})
     set_cookie(resp, fresh)
     return resp
